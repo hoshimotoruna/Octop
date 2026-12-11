@@ -33,11 +33,14 @@
     .message { margin: .55rem 0; }
     .task-list-button { display: block; width: 100%; background: #eff5f1; color: #192720; text-align: left; }
     .task-list-button[aria-current] { border-color: #357556; font-weight: 700; }
+    .file-list { margin: .4rem 0; }
+    .file-list li { margin-bottom: .25rem; }
     .task-actions button { margin-right: .5rem; }
     .task { background: #edf6f0; padding: .65rem; border-left: .24rem solid #357556; }
     #status { min-height: 1.6em; }
     @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
   </style>
+  <script src="./workspace/workbench-assets.js" defer></script>
   <script src="./workspace/workbench.js" defer></script>
 </head>
 <body>
@@ -83,12 +86,31 @@
             </form>
           </details>
         </div>
+        <details class="panel" id="files-panel">
+          <summary>项目文件</summary>
+          <p class="muted">单文件最多 2 MiB。只有 UTF-8 文本版本可用作专家资料。</p>
+          <form id="file-upload">
+            <label for="upload-revision">上传到</label>
+            <select id="upload-revision" name="file_id"><option value="">作为新文件</option></select>
+            <label for="project-file">选择项目文件</label>
+            <input id="project-file" type="file" name="file" required>
+            <button type="submit">上传文件</button>
+          </form>
+          <button id="refresh-assets" type="button">刷新文件与成果</button>
+          <ul id="project-files" class="file-list" aria-label="项目文件列表"></ul>
+        </details>
+        <details class="panel" id="artifacts-panel">
+          <summary>项目成果</summary>
+          <p class="muted">从任务的已完成执行中归档。自动检查通过后，由项目管理员确认。</p>
+          <ul id="project-artifacts" aria-label="成果列表"></ul>
+        </details>
         <section class="panel" aria-label="项目群聊">
           <h3>项目群聊</h3>
           <form id="new-thread">
             <label for="new-message">新讨论</label>
             <textarea id="new-message" name="body" maxlength="4000" rows="2" required></textarea>
             <div id="new-mentions"></div>
+            <div id="new-asset-options"></div>
             <button type="submit">发送消息</button>
           </form>
           <ul id="threads" aria-label="讨论列表"></ul>
@@ -100,6 +122,7 @@
             <label for="reply">回复</label>
             <textarea id="reply" name="body" maxlength="4000" rows="2" required></textarea>
             <div id="reply-mentions"></div>
+            <div id="reply-asset-options"></div>
             <button type="submit">发送回复</button>
           </form>
         </section>

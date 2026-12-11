@@ -18,6 +18,16 @@ const codes = {
   request_conflict: "这条发送记录与原内容不一致，请核对后重新提交。",
   task_operator_required: "只有派单人或项目管理员可以操作这项任务。",
   task_state_conflict: "任务状态已变化，请查看最新执行记录。",
+  invalid_filename: "文件名不合法。",
+  empty_file: "不能上传空文件。",
+  file_too_large: "单文件不能超过 2 MiB。",
+  storage_limit: "项目文件或成果已达到存储上限。",
+  invalid_attachments: "一次最多选三个不重复的文件版本。",
+  attachment_not_text: "此版本可下载，但不能作为 UTF-8 文本资料派给专家。",
+  attachments_require_dispatch: "选资料或交付格式时，请在消息开头 @专家 派单。",
+  run_not_archivable: "只有已完成的执行能归档。",
+  already_reviewed: "成果已经复核，不能重复改判。",
+  checks_failed: "自动检查未通过，不能确认通过。",
 };
 const taskStatus = {
   queued: "待执行", running: "执行中", succeeded: "已完成",
@@ -59,6 +69,7 @@ function signedOut() {
   labels = new Map();
   pendingSends.clear();
   resetTasks();
+  resetProjectAssets();
   for (const id of ["projects", "threads", "messages", "members", "enabled", "brief-display"]) {
     el(id).replaceChildren();
   }
@@ -69,7 +80,7 @@ function signedOut() {
   el("login-link").hidden = false;
 }
 
-async function request(url, method = "GET", data) {
+async function request(url, method = "GET", data, asFile = false) {
   const storage = localStorage.getItem("auth_token") ? localStorage : sessionStorage;
   const token = storage.getItem("auth_token");
   if (!token) {
@@ -77,14 +88,15 @@ async function request(url, method = "GET", data) {
     throw new Error("请先登录 Octop。");
   }
   const epoch = sessionEpoch;
+  const isForm = data instanceof FormData;
   const response = await fetch(url, {
     method,
     cache: "no-store",
     headers: {
       Authorization: "Bearer " + token,
-      ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(data === undefined || isForm ? {} : { "Content-Type": "application/json" }),
     },
-    body: data === undefined ? undefined : JSON.stringify(data),
+    body: data === undefined || isForm ? data : JSON.stringify(data),
   });
   if (epoch !== sessionEpoch) return;
   if (response.status === 401) {
@@ -95,6 +107,10 @@ async function request(url, method = "GET", data) {
   const renewed = response.headers.get("X-Octop-Access-Token");
   if (renewed && storage.getItem("auth_token") === token) storage.setItem("auth_token", renewed);
   if (response.status === 204) return;
+  if (response.ok && asFile) {
+    const encoded = response.headers.get("Content-Disposition")?.match(/filename\*=UTF-8''([^;]+)/i);
+    return { blob: await response.blob(), filename: encoded ? decodeURIComponent(encoded[1]) : "download" };
+  }
   const payload = await response.json();
   if (!response.ok) {
     if (Array.isArray(payload.detail)) throw new Error("请检查输入内容和长度。");
@@ -273,9 +289,10 @@ function drawTaskDetail(task, project) {
     );
     if (run.error) item.append(create("p", taskErrors[run.error] || "执行失败。"));
     if (run.result) item.append(create("p", run.result, "body"));
+    if (run.status === "succeeded") item.append(artifactAction(project, task, run));
     runs.append(item);
   }
-  el("task-content").replaceChildren(summary, owner, title, original, controls, runs);
+  el("task-content").replaceChildren(summary, owner, title, original, taskAssetSummary(task, project), controls, runs);
   el("task-detail").hidden = false;
 }
 async function refreshTaskDetail(revision, project, id) {
@@ -355,7 +372,7 @@ async function changeTask(project, task, retry, button) {
 }
 
 async function postOnce(slot, path, data) {
-  const signature = JSON.stringify([path, data.body]);
+  const signature = JSON.stringify([path, data]);
   let pending = pendingSends.get(slot);
   if (pending?.signature !== signature) {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -379,6 +396,7 @@ async function open(project, thread, save = true) {
   if (previous.project !== project) {
     el("new-thread").reset();
     resetTasks();
+    resetProjectAssets();
   }
   if (previous.project !== project || previous.thread !== thread) el("reply-form").reset();
   el("group").hidden = true;
@@ -396,6 +414,7 @@ async function open(project, thread, save = true) {
     await Promise.all([
       refreshDiscussion(revision, project, thread),
       refreshTasks(revision, project),
+      refreshProjectAssets(revision, project, group.role === "owner"),
     ]);
   } catch (error) {
     if (revision === identity) status.textContent = error.message;
@@ -430,6 +449,7 @@ function submit(id, run) {
     try {
       const data = Object.fromEntries(new FormData(form));
       if ("body" in data) data.body = data.body.trim();
+      if (id === "new-thread" || id === "reply-form") applyDispatchAssets(form, data);
       await run(data, revision, { ...current });
     } catch (error) {
       if (revision === identity) status.textContent = error.message;
@@ -499,4 +519,5 @@ setInterval(async () => {
     polling = false;
   }
 }, 2000);
+setupProjectAssets();
 start();

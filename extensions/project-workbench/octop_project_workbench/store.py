@@ -10,6 +10,15 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from .assets import (
+    ASSET_SCHEMA,
+    AssetError,
+    bind_inputs,
+    delivery_spec,
+    model_attachments,
+    task_inputs,
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
@@ -164,7 +173,7 @@ class ProjectStore:
         self.path.chmod(0o600)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + ASSET_SCHEMA)
         with self.connection(write=True) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] < 1:
                 # Legacy rows have no trustworthy start/end times. Never replay a prior run
@@ -303,6 +312,8 @@ class ProjectStore:
         thread_id: str | None = None,
         *,
         request_id: str | None = None,
+        version_ids: tuple[str, ...] = (),
+        delivery: dict | None = None,
     ) -> dict:
         message_id = uuid4().hex
         now = int(time.time())
@@ -321,11 +332,23 @@ class ProjectStore:
                     original_thread = (
                         None if existing["id"] == existing["thread_id"] else existing["thread_id"]
                     )
-                    if original_thread != thread_id or existing["body"] != body:
+                    attached = tuple(
+                        ref["version_id"]
+                        for ref in task_inputs(db, project_id, existing["task_id"])
+                    )
+                    if (
+                        original_thread != thread_id
+                        or existing["body"] != body
+                        or attached != version_ids
+                        or delivery_spec(db, existing["task_id"]) != delivery
+                    ):
                         raise RequestConflict
                     return {k: existing[k] for k in ("id", "thread_id", "task_id")}
             if thread_id is not None:
                 self._require_thread(db, project_id, thread_id)
+            mention = MENTION.match(body)
+            if mention is None and (version_ids or delivery is not None):
+                raise AssetError("attachments_require_dispatch")
             root = thread_id or message_id
             db.execute(
                 """INSERT INTO messages (id, project_id, thread_id, author_id, body, created_at)
@@ -333,9 +356,9 @@ class ProjectStore:
                 (message_id, project_id, root, user_id, body, now),
             )
             task_id = None
-            if match := MENTION.match(body):
-                expert_id = match[1]
-                instruction = body[match.end() :].strip()
+            if mention is not None:
+                expert_id = mention[1]
+                instruction = body[mention.end() :].strip()
                 if not instruction:
                     raise InstructionRequired
                 if not db.execute(
@@ -349,6 +372,7 @@ class ProjectStore:
                        VALUES (?, ?, ?, ?, ?, 'queued')""",
                     (task_id, project_id, message_id, expert_id, instruction),
                 )
+                bind_inputs(db, project_id, task_id, version_ids, delivery)
                 self._new_run(db, task_id, user_id, 1)
             if request_id is not None:
                 db.execute(
@@ -440,8 +464,12 @@ class ProjectStore:
                      FROM task_runs WHERE task_id = ? ORDER BY attempt DESC""",
                 (task_id,),
             ).fetchall()
+            attachments = task_inputs(db, project_id, task_id)
+            delivery = delivery_spec(db, task_id)
         return {
             **task,
+            "attachments": attachments,
+            "delivery": delivery,
             "can_operate": task["author_id"] == user_id or project["role"] == "owner",
             "runs": [dict(row) for row in runs],
         }
@@ -518,7 +546,11 @@ class ProjectStore:
                     ORDER BY m.rowid DESC LIMIT 12""",
                 (project_id, thread_id, project_id, task["message_id"]),
             ).fetchall()
+            attachments = model_attachments(db, project_id, task["id"])
+            delivery = delivery_spec(db, task["id"])
         return {
+            **({"attachments": attachments} if attachments else {}),
+            **({"delivery": delivery} if delivery else {}),
             "project_brief": brief["body"] if brief else "",
             "thread": [
                 {

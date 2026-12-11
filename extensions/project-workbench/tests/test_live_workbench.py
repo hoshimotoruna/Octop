@@ -89,6 +89,8 @@ def model_fixture() -> Iterator[tuple[int, list[dict]]]:
                     time.sleep(5)
                 self.send_response(200)
                 answer = "已分析：" + context["project_brief"]
+                if (context.get("delivery") or {}).get("format") == "csv":
+                    answer = "姓名,状态\n测试样本,完成"
                 result = {
                     "id": "chatcmpl-workbench-test",
                     "object": "chat.completion",
@@ -561,12 +563,36 @@ def test_real_model(tmp_path):
             letter = "A" if owner is a else "B"
             thread = post(client, b, path + "/threads", f"Synthetic thread {letter}.")
             discussion = path + "/threads/" + thread["id"]
-            sent = post(
-                client,
-                b,
-                discussion,
-                f"@{EXPERT} Give one shell echo command to print the project code. "
-                "Take the code from the project_brief field, not the thread.",
+            chosen = expect_status(
+                client.post(
+                    path + "/files",
+                    headers=b,
+                    files={"file": ("reference.txt", f"Approved {own}".encode(), "text/plain")},
+                ),
+                201,
+            )
+            expect_status(
+                client.post(
+                    path + f"/files/{chosen['file_id']}/versions",
+                    headers=b,
+                    files={
+                        "file": ("reference.txt", f"Not selected {letter}".encode(), "text/plain")
+                    },
+                ),
+                201,
+            )
+            sent = expect_status(
+                client.post(
+                    discussion,
+                    headers=b,
+                    json={
+                        "body": f"@{EXPERT} Give one shell echo command to print the project code. "
+                        "Take the code from the selected attachment.",
+                        "request_id": "real-model-" + letter,
+                        "version_ids": [chosen["id"]],
+                    },
+                ),
+                201,
             )
             answer = wait_for(
                 lambda page=discussion: task_status(client, b, page, "succeeded"), timeout=85
@@ -579,7 +605,16 @@ def test_real_model(tmp_path):
             context = json.loads(call["input"]["messages"][-1]["content"])
             assert context["project_brief"] == f"Project code: {own}"
             assert context["thread"][0]["message"] == f"Synthetic thread {letter}."
+            assert context["attachments"] == [
+                {
+                    "name": "reference.txt",
+                    "version": 1,
+                    "text": f"Approved {own}",
+                    "truncated": False,
+                }
+            ]
             assert other not in json.dumps(call["input"])
+            assert "Not selected" not in json.dumps(call["input"])
             response = call["response"]["choices"][0]["message"]["content"]
             # Verify genuine provider output reached this discussion; scope is proven
             # by the captured provider input, not by trusting a model to follow a prompt.

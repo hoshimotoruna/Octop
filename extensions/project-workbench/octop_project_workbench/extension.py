@@ -3,14 +3,16 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, StringConstraints
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from octop.api.deps import current_user
 
+from .assets import MAX_ATTACHMENTS, MAX_UPLOAD, AssetError, AssetStore
 from .dispatch import catalog_experts, run_queue
 from .store import (
     ExpertNotEnabled,
@@ -42,10 +44,32 @@ class ExpertInput(BaseModel):
 Key = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 
 
+class DeliveryInput(BaseModel):
+    format: Literal["md", "csv"]
+    headers: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    ] = Field(default_factory=list, max_length=24)
+
+    @model_validator(mode="after")
+    def validate_headers(self):
+        if self.headers and self.format != "csv":
+            raise ValueError("CSV headers require CSV output")
+        if len(set(self.headers)) != len(self.headers):
+            raise ValueError("CSV headers must be unique")
+        return self
+
+
+class ReviewInput(BaseModel):
+    accept: bool
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=600)] = ""
+
+
 class MessageInput(BaseModel):
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
     # Existing API callers may omit it. The workbench always sends a request ID.
     request_id: Key | None = None
+    version_ids: list[Key] = Field(default_factory=list, max_length=MAX_ATTACHMENTS)
+    delivery: DeliveryInput | None = None
 
 
 class RunInput(BaseModel):
@@ -80,6 +104,7 @@ class WorkbenchExtension:
 
     def configure_app(self, app: FastAPI, server) -> None:
         store = self.store_for(server)
+        assets = AssetStore(store)
         router = APIRouter(prefix="/api/project-workbench")
 
         @app.get("/workspace", include_in_schema=False)
@@ -93,6 +118,15 @@ class WorkbenchExtension:
         @app.get("/workspace/workbench.js", include_in_schema=False)
         def workbench_script():
             return FileResponse(ASSETS / "workbench.js", media_type="text/javascript")
+
+        @app.get("/workspace/workbench-assets.js", include_in_schema=False)
+        def asset_script():
+            return FileResponse(ASSETS / "workbench-assets.js", media_type="text/javascript")
+
+        async def asset_error(_request, exc: AssetError):
+            return JSONResponse({"detail": exc.code}, status_code=exc.status)
+
+        app.add_exception_handler(AssetError, asset_error)
 
         def project_error(code, status):
             async def handle(_request, _exc):
@@ -117,7 +151,13 @@ class WorkbenchExtension:
 
         def post_message(project_id, user_id, body: MessageInput, thread_id=None):
             return store.create_message(
-                project_id, user_id, body.body, thread_id, request_id=body.request_id
+                project_id,
+                user_id,
+                body.body,
+                thread_id,
+                request_id=body.request_id,
+                version_ids=tuple(body.version_ids),
+                delivery=body.delivery.model_dump() if body.delivery else None,
             )
 
         @router.get("/projects")
@@ -215,6 +255,54 @@ class WorkbenchExtension:
                     project_id, str(user.id), task_id, body.run_id, retry=False
                 )
             }
+
+        @router.get("/projects/{project_id}/files")
+        def project_files(project_id: str, user: User):
+            return assets.files(project_id, str(user.id))
+
+        @router.post("/projects/{project_id}/files", status_code=201)
+        def upload_file(project_id: str, file: UploadFile, user: User):
+            store.project(project_id, str(user.id))
+            return assets.upload(
+                project_id, str(user.id), file.filename or "", file.file.read(MAX_UPLOAD + 1)
+            )
+
+        @router.post("/projects/{project_id}/files/{file_id}/versions", status_code=201)
+        def upload_version(project_id: str, file_id: str, file: UploadFile, user: User):
+            store.project(project_id, str(user.id))
+            return assets.upload(
+                project_id,
+                str(user.id),
+                file.filename or "",
+                file.file.read(MAX_UPLOAD + 1),
+                file_id,
+            )
+
+        @router.get("/projects/{project_id}/file-versions/{version_id}/download")
+        def download(project_id: str, version_id: str, user: User):
+            filename, data = assets.download(project_id, str(user.id), version_id)
+            return Response(
+                data,
+                media_type="application/octet-stream",
+                headers={
+                    "Content-Disposition": "attachment; filename*=UTF-8''"
+                    + quote(filename, safe=""),
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "private, no-store",
+                },
+            )
+
+        @router.get("/projects/{project_id}/artifacts")
+        def project_artifacts(project_id: str, user: User):
+            return assets.artifacts(project_id, str(user.id))
+
+        @router.post("/projects/{project_id}/tasks/{task_id}/artifacts", status_code=201)
+        def archive_task(project_id: str, task_id: str, body: RunInput, user: User):
+            return assets.archive(project_id, str(user.id), task_id, body.run_id)
+
+        @router.post("/projects/{project_id}/artifacts/{artifact_id}/review")
+        def review_artifact(project_id: str, artifact_id: str, body: ReviewInput, user: User):
+            return assets.review(project_id, str(user.id), artifact_id, body.accept, body.note)
 
         app.include_router(router)
 
