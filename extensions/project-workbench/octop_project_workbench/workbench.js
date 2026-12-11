@@ -15,8 +15,14 @@ const codes = {
   expert_not_found: "没有找到该 Octop 专家。",
   expert_not_enabled: "该专家尚未在当前项目启用。",
   instruction_required: "请在 @专家 后面写明要做的事。",
+  request_conflict: "这条发送记录与原内容不一致，请核对后重新提交。",
+  task_operator_required: "只有派单人或项目管理员可以操作这项任务。",
+  task_state_conflict: "任务状态已变化，请查看最新执行记录。",
 };
-const taskStatus = { queued: "待执行", running: "执行中", succeeded: "已完成", failed: "失败" };
+const taskStatus = {
+  queued: "待执行", running: "执行中", succeeded: "已完成",
+  failed: "失败", interrupted: "已中断", canceled: "已取消",
+};
 const taskErrors = {
   interrupted: "服务重启或任务中断，未自动重试。",
   expert_unavailable: "专家已不可用。",
@@ -37,6 +43,13 @@ let loadedMessages = "";
 let identity = 0;
 let sessionEpoch = 0;
 let polling = false;
+let selectedTask = null;
+let cursorStack = [null];
+let nextCursor = null;
+let taskPage = null;
+let taskDetailSignature = "";
+let actingOn = null;
+const pendingSends = new Map();
 
 function signedOut() {
   identity++;
@@ -44,6 +57,8 @@ function signedOut() {
   projects = [];
   enabled = [];
   labels = new Map();
+  pendingSends.clear();
+  resetTasks();
   for (const id of ["projects", "threads", "messages", "members", "enabled", "brief-display"]) {
     el(id).replaceChildren();
   }
@@ -90,6 +105,7 @@ async function request(url, method = "GET", data) {
 
 const groupPath = (project) => prefix + "/" + encodeURIComponent(project);
 const threadPath = (project, thread) => groupPath(project) + "/threads/" + encodeURIComponent(thread);
+const taskPath = (project, task) => groupPath(project) + "/tasks/" + encodeURIComponent(task);
 function href(project, thread) {
   const params = new URLSearchParams();
   if (project) params.set("project", project);
@@ -162,6 +178,10 @@ function drawMessage(message) {
   if (message.task_id) {
     const card = create("div", undefined, "task");
     card.append(create("strong", (labels.get(message.expert_id) || message.expert_id) + " · " + taskStatus[message.status]));
+    const openTask = create("button", "第 " + (message.attempt || 1) + " 次 · 查看任务");
+    openTask.type = "button";
+    openTask.addEventListener("click", () => showTask(message.task_id));
+    card.append(document.createElement("br"), openTask);
     if (message.result) card.append(create("div", message.result, "body"));
     if (message.error) card.append(create("div", taskErrors[message.error] || "执行失败。"));
     item.append(card);
@@ -193,6 +213,162 @@ async function refreshDiscussion(revision, project, thread) {
   }
 }
 
+function resetTasks() {
+  selectedTask = null;
+  cursorStack = [null];
+  nextCursor = null;
+  taskPage = null;
+  taskDetailSignature = "";
+  el("tasks").replaceChildren();
+  el("task-content").replaceChildren();
+  el("task-detail").hidden = true;
+  el("tasks-newer").hidden = el("tasks-older").hidden = el("tasks-empty").hidden = true;
+}
+function formatDate(value) {
+  return value === null ? "—" : new Date(value * 1000).toLocaleString();
+}
+function drawTasks() {
+  if (!taskPage) return;
+  el("tasks").replaceChildren(...taskPage.items.map((task) => {
+    const item = create("li");
+    const label = labels.get(task.expert_id) || task.expert_id;
+    const button = create(
+      "button",
+      label + " · " + taskStatus[task.status] + " · " + task.instruction.slice(0, 100),
+      "task-list-button"
+    );
+    button.type = "button";
+    if (selectedTask === task.id) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => showTask(task.id));
+    item.append(button);
+    return item;
+  }));
+  el("tasks-empty").hidden = taskPage.items.length > 0;
+  el("tasks-newer").hidden = cursorStack.length < 2;
+  el("tasks-older").hidden = !nextCursor;
+}
+function drawTaskDetail(task, project) {
+  const summary = create("p", (labels.get(task.expert_id) || task.expert_id) + " · " + taskStatus[task.status]);
+  const owner = create("p", "派单人：" + task.author, "muted");
+  const title = create("p", task.instruction, "body");
+  const original = create("a", "回到原讨论串");
+  original.href = href(project, task.thread_id);
+  const controls = create("div", undefined, "task-actions");
+  if (task.can_operate && ["failed", "interrupted", "queued"].includes(task.status)) {
+    const retry = task.status !== "queued";
+    const button = create("button", retry ? "重试此任务" : "取消排队");
+    button.type = "button";
+    button.disabled = actingOn === task.id;
+    button.addEventListener("click", () => changeTask(project, task, retry, button));
+    controls.append(button);
+  }
+  const runs = create("ol");
+  runs.setAttribute("aria-label", "执行记录");
+  for (const run of task.runs) {
+    const item = create("li", undefined, "message");
+    item.append(
+      create("strong", "第 " + run.attempt + " 次 · " + taskStatus[run.status]),
+      create("p", "发起：" + run.actor + " · 提交 " + formatDate(run.queued_at) +
+        " · 开始 " + formatDate(run.started_at) + " · 结束 " + formatDate(run.finished_at), "muted")
+    );
+    if (run.error) item.append(create("p", taskErrors[run.error] || "执行失败。"));
+    if (run.result) item.append(create("p", run.result, "body"));
+    runs.append(item);
+  }
+  el("task-content").replaceChildren(summary, owner, title, original, controls, runs);
+  el("task-detail").hidden = false;
+}
+async function refreshTaskDetail(revision, project, id) {
+  const data = await request(taskPath(project, id));
+  if (revision !== identity || selectedTask !== id || !data) return;
+  const signature = JSON.stringify(data);
+  if (signature !== taskDetailSignature) {
+    taskDetailSignature = signature;
+    drawTaskDetail(data, project);
+  }
+}
+async function showTask(id) {
+  const revision = identity;
+  const project = current.project;
+  selectedTask = id;
+  taskDetailSignature = "";
+  el("task-detail").hidden = true;
+  drawTasks();
+  try {
+    await refreshTaskDetail(revision, project, id);
+    if (revision === identity && selectedTask === id) {
+      el("task-detail").scrollIntoView({ block: "nearest" });
+    }
+  } catch (error) {
+    if (revision === identity && selectedTask === id) status.textContent = error.message;
+  }
+}
+async function refreshTasks(revision, project) {
+  const before = cursorStack.at(-1);
+  const page = await request(groupPath(project) + "/tasks" + (before ? "?before=" + encodeURIComponent(before) : ""));
+  if (revision !== identity || before !== cursorStack.at(-1) || !page) return;
+  nextCursor = page.next_before;
+  if (JSON.stringify(page) !== JSON.stringify(taskPage)) {
+    taskPage = page;
+    drawTasks();
+  }
+  if (selectedTask) await refreshTaskDetail(revision, project, selectedTask);
+}
+async function pageTasks(older) {
+  if (older && nextCursor) cursorStack.push(nextCursor);
+  else if (!older && cursorStack.length > 1) cursorStack.pop();
+  else return;
+  const revision = identity;
+  try {
+    await refreshTasks(revision, current.project);
+  } catch (error) {
+    if (revision === identity) status.textContent = error.message;
+  }
+}
+el("tasks-newer").addEventListener("click", () => pageTasks(false));
+el("tasks-older").addEventListener("click", () => pageTasks(true));
+
+async function changeTask(project, task, retry, button) {
+  if (actingOn) return;
+  actingOn = task.id;
+  button.disabled = true;
+  const revision = identity;
+  try {
+    await request(taskPath(project, task.id) + (retry ? "/retry" : "/cancel"), "POST", { run_id: task.run_id });
+    if (revision === identity) status.textContent = retry ? "已提交重试。" : "已取消排队。";
+  } catch (error) {
+    if (revision === identity) status.textContent = error.message;
+  } finally {
+    actingOn = null;
+    button.disabled = false;
+    if (revision === identity) {
+      try {
+        await Promise.all([
+          refreshTasks(revision, project),
+          refreshDiscussion(revision, project, current.thread),
+        ]);
+      } catch (error) {
+        if (revision === identity) status.textContent = error.message;
+      }
+    }
+  }
+}
+
+async function postOnce(slot, path, data) {
+  const signature = JSON.stringify([path, data.body]);
+  let pending = pendingSends.get(slot);
+  if (pending?.signature !== signature) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const requestId = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
+    pending = { signature, requestId };
+    pendingSends.set(slot, pending);
+  }
+  // If delivery is uncertain, a user retry uses the same ID for the unchanged form.
+  const result = await request(path, "POST", { ...data, request_id: pending.requestId });
+  if (result && pendingSends.get(slot) === pending) pendingSends.delete(slot);
+  return result;
+}
+
 async function open(project, thread, save = true) {
   const revision = ++identity;
   const previous = current;
@@ -200,7 +376,10 @@ async function open(project, thread, save = true) {
   if (save && href(project, thread) !== location.pathname + location.search) {
     history.pushState(null, "", href(project, thread));
   }
-  if (previous.project !== project) el("new-thread").reset();
+  if (previous.project !== project) {
+    el("new-thread").reset();
+    resetTasks();
+  }
   if (previous.project !== project || previous.thread !== thread) el("reply-form").reset();
   el("group").hidden = true;
   el("discussion").hidden = true;
@@ -214,7 +393,10 @@ async function open(project, thread, save = true) {
     drawGroup(group);
     el("group").hidden = false;
     status.textContent = "";
-    await refreshDiscussion(revision, project, thread);
+    await Promise.all([
+      refreshDiscussion(revision, project, thread),
+      refreshTasks(revision, project),
+    ]);
   } catch (error) {
     if (revision === identity) status.textContent = error.message;
   }
@@ -277,17 +459,20 @@ for (const [form, suffix] of [["members-form", "members"], ["brief-form", "brief
   });
 }
 submit("new-thread", async (data, revision, { project }) => {
-  const result = await request(groupPath(project) + "/threads", "POST", data);
+  const result = await postOnce("new-thread", groupPath(project) + "/threads", data);
   if (revision !== identity) return;
   el("new-thread").reset();
   open(project, result.thread_id);
 });
 submit("reply-form", async (data, revision, { project, thread }) => {
-  await request(threadPath(project, thread), "POST", data);
+  await postOnce("reply-form", threadPath(project, thread), data);
   if (revision !== identity) return;
   el("reply-form").reset();
   status.textContent = "";
-  await refreshDiscussion(revision, project, thread);
+  await Promise.all([
+    refreshDiscussion(revision, project, thread),
+    refreshTasks(revision, project),
+  ]);
 });
 addEventListener("popstate", () => {
   const { project, thread } = selected();
@@ -304,7 +489,10 @@ setInterval(async () => {
   const revision = identity;
   polling = true;
   try {
-    await refreshDiscussion(revision, current.project, current.thread);
+    await Promise.all([
+      refreshDiscussion(revision, current.project, current.thread),
+      refreshTasks(revision, current.project),
+    ]);
   } catch (error) {
     if (revision === identity) status.textContent = error.message;
   } finally {

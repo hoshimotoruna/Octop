@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -61,8 +62,56 @@ CREATE TABLE IF NOT EXISTS tasks (
     FOREIGN KEY (project_id, message_id) REFERENCES messages(project_id, id),
     FOREIGN KEY (project_id, expert_id) REFERENCES enabled_experts(project_id, expert_id)
 );
-CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project_id);
+
+CREATE TABLE IF NOT EXISTS message_requests (
+    project_id TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, author_id, request_id),
+    FOREIGN KEY (project_id, message_id) REFERENCES messages(project_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS task_runs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    attempt INTEGER NOT NULL CHECK (attempt >= 1),
+    actor_id TEXT NOT NULL,
+    retry_of TEXT UNIQUE REFERENCES task_runs(id),
+    status TEXT NOT NULL CHECK (
+        status IN ('queued', 'running', 'succeeded', 'failed', 'interrupted', 'canceled')
+    ),
+    queued_at INTEGER NOT NULL,
+    started_at INTEGER,
+    finished_at INTEGER,
+    result TEXT,
+    error TEXT,
+    lease_until REAL,
+    UNIQUE (task_id, attempt)
+);
+CREATE INDEX IF NOT EXISTS task_runs_status ON task_runs(status);
+CREATE UNIQUE INDEX IF NOT EXISTS task_one_live_run ON task_runs(task_id)
+    WHERE status IN ('queued', 'running');
 """
+
+# Keep the legacy task status/result columns in place for a lossless upgrade.
+# All new execution state comes exclusively from task_runs.
+LATEST_RUN = """
+    LEFT JOIN task_runs r ON r.task_id = t.id AND r.attempt = (
+        SELECT MAX(last.attempt) FROM task_runs last WHERE last.task_id = t.id
+    )
+"""
+TASK_VIEW = (
+    """
+    SELECT t.id, t.expert_id, t.instruction, m.author_id, m.thread_id, m.id AS message_id,
+           r.id AS run_id, r.attempt, r.status, r.queued_at, r.started_at, r.finished_at,
+           r.result, r.error
+    FROM tasks t JOIN messages m ON m.project_id = t.project_id AND m.id = t.message_id
+"""
+    + LATEST_RUN
+)
+MENTION = re.compile(r"^@([a-z0-9][a-z0-9_-]{0,127})(?=\s|$)", re.IGNORECASE | re.ASCII)
 
 
 class ProjectNotFound(Exception):
@@ -75,6 +124,22 @@ class OwnerRequired(Exception):
 
 class ExpertNotEnabled(Exception):
     """The identifier is not enabled for this project."""
+
+
+class RequestConflict(Exception):
+    """The same request key was submitted with different content or destination."""
+
+
+class InstructionRequired(Exception):
+    """A mention must identify work for the expert."""
+
+
+class TaskOperatorRequired(Exception):
+    """Only the task author or project owner may retry or cancel it."""
+
+
+class TaskStateConflict(Exception):
+    """This attempt does not allow the requested state transition."""
 
 
 class ProjectStore:
@@ -99,8 +164,23 @@ class ProjectStore:
         self.path.chmod(0o600)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            # Additive schema: preserve projects and owner IDs from 0.1.0.
             db.executescript(SCHEMA)
+        with self.connection(write=True) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                # Legacy rows have no trustworthy start/end times. Never replay a prior run
+                # that may already have reached its model provider.
+                db.execute(
+                    """INSERT INTO task_runs
+                       (id, task_id, attempt, actor_id, status, queued_at, result, error)
+                       SELECT t.id, t.id, 1, m.author_id,
+                              CASE WHEN t.status = 'running' OR t.error = 'interrupted'
+                                   THEN 'interrupted' ELSE t.status END,
+                              m.created_at, t.result,
+                              CASE WHEN t.status = 'running' THEN 'interrupted' ELSE t.error END
+                         FROM tasks t JOIN messages m
+                           ON m.project_id = t.project_id AND m.id = t.message_id"""
+                )
+                db.execute("PRAGMA user_version = 1")
 
     @staticmethod
     def _visible(db: sqlite3.Connection, project_id: str, user_id: str) -> dict:
@@ -199,18 +279,51 @@ class ProjectStore:
                 (project_id, expert_id),
             )
 
+    @staticmethod
+    def _new_run(
+        db: sqlite3.Connection,
+        task_id: str,
+        actor_id: str,
+        attempt: int,
+        retry_of: str | None = None,
+    ) -> str:
+        run_id = uuid4().hex
+        db.execute(
+            """INSERT INTO task_runs (id, task_id, attempt, actor_id, retry_of, status, queued_at)
+               VALUES (?, ?, ?, ?, ?, 'queued', ?)""",
+            (run_id, task_id, attempt, actor_id, retry_of, int(time.time())),
+        )
+        return run_id
+
     def create_message(
         self,
         project_id: str,
         user_id: str,
         body: str,
-        thread_id: str | None,
-        mention: tuple[str, str] | None,
+        thread_id: str | None = None,
+        *,
+        request_id: str | None = None,
     ) -> dict:
         message_id = uuid4().hex
         now = int(time.time())
         with self.connection(write=True) as db:
             self._visible(db, project_id, user_id)
+            if request_id is not None:
+                existing = db.execute(
+                    """SELECT m.id, m.thread_id, m.body, t.id AS task_id
+                         FROM message_requests k JOIN messages m
+                           ON m.project_id = k.project_id AND m.id = k.message_id
+                         LEFT JOIN tasks t ON t.project_id = m.project_id AND t.message_id = m.id
+                        WHERE k.project_id = ? AND k.author_id = ? AND k.request_id = ?""",
+                    (project_id, user_id, request_id),
+                ).fetchone()
+                if existing is not None:
+                    original_thread = (
+                        None if existing["id"] == existing["thread_id"] else existing["thread_id"]
+                    )
+                    if original_thread != thread_id or existing["body"] != body:
+                        raise RequestConflict
+                    return {k: existing[k] for k in ("id", "thread_id", "task_id")}
             if thread_id is not None:
                 self._require_thread(db, project_id, thread_id)
             root = thread_id or message_id
@@ -220,8 +333,11 @@ class ProjectStore:
                 (message_id, project_id, root, user_id, body, now),
             )
             task_id = None
-            if mention:
-                expert_id, instruction = mention
+            if match := MENTION.match(body):
+                expert_id = match[1]
+                instruction = body[match.end() :].strip()
+                if not instruction:
+                    raise InstructionRequired
                 if not db.execute(
                     "SELECT 1 FROM enabled_experts WHERE project_id = ? AND expert_id = ?",
                     (project_id, expert_id),
@@ -232,6 +348,13 @@ class ProjectStore:
                     """INSERT INTO tasks (id, project_id, message_id, expert_id, instruction, status)
                        VALUES (?, ?, ?, ?, ?, 'queued')""",
                     (task_id, project_id, message_id, expert_id, instruction),
+                )
+                self._new_run(db, task_id, user_id, 1)
+            if request_id is not None:
+                db.execute(
+                    """INSERT INTO message_requests (project_id, author_id, request_id, message_id)
+                       VALUES (?, ?, ?, ?)""",
+                    (project_id, user_id, request_id, message_id),
                 )
         return {"id": message_id, "thread_id": root, "task_id": task_id}
 
@@ -259,35 +382,122 @@ class ProjectStore:
             self._visible(db, project_id, user_id)
             self._require_thread(db, project_id, thread_id)
             rows = db.execute(
-                """SELECT m.id, m.body, m.author_id, m.created_at, t.id AS task_id,
-                          t.expert_id, t.status, t.result, t.error
+                """SELECT m.id, m.body, m.author_id, m.created_at, t.id AS task_id, t.expert_id,
+                          r.id AS run_id, r.attempt, r.status, r.result, r.error
                      FROM messages m LEFT JOIN tasks t
-                       ON t.project_id = m.project_id AND t.message_id = m.id
-                    WHERE m.project_id = ? AND m.thread_id = ?
-                    ORDER BY m.rowid""",
+                       ON t.project_id = m.project_id AND t.message_id = m.id"""
+                + LATEST_RUN
+                + """ WHERE m.project_id = ? AND m.thread_id = ? ORDER BY m.rowid""",
                 (project_id, thread_id),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    @staticmethod
+    def _task(db: sqlite3.Connection, project_id: str, task_id: str) -> dict:
+        row = db.execute(
+            TASK_VIEW + " WHERE t.project_id = ? AND t.id = ?", (project_id, task_id)
+        ).fetchone()
+        if not row:
+            raise ProjectNotFound
+        return dict(row)
+
+    def tasks(self, project_id: str, user_id: str, before: str | None, limit: int) -> dict:
+        with self.connection() as db:
+            self._visible(db, project_id, user_id)
+            cursor = None
+            if before is not None:
+                row = db.execute(
+                    "SELECT rowid FROM tasks WHERE project_id = ? AND id = ?",
+                    (project_id, before),
+                ).fetchone()
+                if row is None:
+                    raise ProjectNotFound
+                cursor = row[0]
+            rows = db.execute(
+                TASK_VIEW
+                + """ WHERE t.project_id = ? AND (? IS NULL OR t.rowid < ?)
+                      ORDER BY t.rowid DESC LIMIT ?""",
+                (project_id, cursor, cursor, limit + 1),
+            ).fetchall()
+        # Results are fetched on demand in the discussion or in task detail.
+        items = [
+            {k: value for k, value in dict(row).items() if k not in {"result", "error"}}
+            for row in rows[:limit]
+        ]
+        return {
+            "items": items,
+            "next_before": items[-1]["id"] if len(rows) > limit else None,
+        }
+
+    def task_detail(self, project_id: str, user_id: str, task_id: str) -> dict:
+        with self.connection() as db:
+            db.execute("BEGIN")
+            project = self._visible(db, project_id, user_id)
+            task = self._task(db, project_id, task_id)
+            runs = db.execute(
+                """SELECT id, attempt, actor_id, retry_of, status, queued_at, started_at,
+                          finished_at, result, error
+                     FROM task_runs WHERE task_id = ? ORDER BY attempt DESC""",
+                (task_id,),
+            ).fetchall()
+        return {
+            **task,
+            "can_operate": task["author_id"] == user_id or project["role"] == "owner",
+            "runs": [dict(row) for row in runs],
+        }
+
+    def change_run(
+        self, project_id: str, user_id: str, task_id: str, run_id: str, *, retry: bool
+    ) -> str:
+        with self.connection(write=True) as db:
+            project = self._visible(db, project_id, user_id)
+            task = self._task(db, project_id, task_id)
+            if task["author_id"] != user_id and project["role"] != "owner":
+                raise TaskOperatorRequired
+            if retry:
+                existing = db.execute(
+                    "SELECT id FROM task_runs WHERE task_id = ? AND retry_of = ?",
+                    (task_id, run_id),
+                ).fetchone()
+                if existing is not None:
+                    return existing["id"]
+            if task["run_id"] != run_id:
+                raise TaskStateConflict
+            if retry:
+                if task["status"] not in {"failed", "interrupted"}:
+                    raise TaskStateConflict
+                return self._new_run(db, task_id, user_id, task["attempt"] + 1, run_id)
+            if task["status"] not in {"queued", "canceled"}:
+                raise TaskStateConflict
+            if task["status"] == "queued":
+                db.execute(
+                    "UPDATE task_runs SET status = 'canceled', finished_at = ? WHERE id = ?",
+                    (int(time.time()), run_id),
+                )
+            return run_id
 
     def claim_task(self, *, lease_seconds: int = 120) -> dict | None:
         now = time.time()
         with self.connection(write=True) as db:
             db.execute(
-                """UPDATE tasks SET status = 'failed', error = 'interrupted', lease_until = NULL
+                """UPDATE task_runs SET status = 'interrupted', error = 'interrupted',
+                          finished_at = ?, lease_until = NULL
                     WHERE status = 'running' AND lease_until <= ?""",
-                (now,),
+                (int(now), now),
             )
             row = db.execute(
-                """SELECT t.*, m.author_id, m.thread_id
-                     FROM tasks t JOIN messages m
-                       ON m.project_id = t.project_id AND m.id = t.message_id
-                    WHERE t.status = 'queued' ORDER BY t.rowid LIMIT 1"""
+                """SELECT t.id, t.project_id, t.expert_id, t.message_id, t.instruction,
+                          m.author_id, m.thread_id, r.id AS run_id
+                     FROM task_runs r JOIN tasks t ON t.id = r.task_id
+                     JOIN messages m ON m.project_id = t.project_id AND m.id = t.message_id
+                    WHERE r.status = 'queued' ORDER BY r.rowid LIMIT 1"""
             ).fetchone()
             if row is None:
                 return None
             db.execute(
-                "UPDATE tasks SET status = 'running', lease_until = ? WHERE id = ?",
-                (now + lease_seconds, row["id"]),
+                """UPDATE task_runs SET status = 'running', started_at = ?, lease_until = ?
+                    WHERE id = ?""",
+                (int(now), now + lease_seconds, row["run_id"]),
             )
         return dict(row)
 
@@ -298,10 +508,11 @@ class ProjectStore:
                 "SELECT body FROM project_briefs WHERE project_id = ?", (project_id,)
             ).fetchone()
             preceding = db.execute(
-                """SELECT m.body, t.expert_id, t.result
+                """SELECT m.body, t.expert_id, r.result
                      FROM messages m LEFT JOIN tasks t
-                       ON t.project_id = m.project_id AND t.message_id = m.id
-                    WHERE m.project_id = ? AND m.thread_id = ? AND m.rowid < (
+                       ON t.project_id = m.project_id AND t.message_id = m.id"""
+                + LATEST_RUN
+                + """ WHERE m.project_id = ? AND m.thread_id = ? AND m.rowid < (
                         SELECT rowid FROM messages WHERE project_id = ? AND id = ?
                     )
                     ORDER BY m.rowid DESC LIMIT 12""",
@@ -323,16 +534,14 @@ class ProjectStore:
             "instruction": task["instruction"],
         }
 
-    def finish_task(self, task: dict, *, result: str | None = None, error: str | None = None):
+    def finish_task(
+        self, task: dict, *, result: str | None = None, error: str | None = None
+    ) -> None:
+        status = "interrupted" if error == "interrupted" else "failed" if error else "succeeded"
         with self.connection(write=True) as db:
             db.execute(
-                """UPDATE tasks SET status = ?, result = ?, error = ?, lease_until = NULL
-                    WHERE project_id = ? AND id = ? AND status = 'running'""",
-                (
-                    "failed" if error else "succeeded",
-                    result,
-                    error,
-                    task["project_id"],
-                    task["id"],
-                ),
+                """UPDATE task_runs SET status = ?, result = ?, error = ?, finished_at = ?,
+                          lease_until = NULL
+                    WHERE task_id = ? AND id = ? AND status = 'running'""",
+                (status, result, error, int(time.time()), task["id"], task["run_id"]),
             )
