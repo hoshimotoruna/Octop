@@ -95,6 +95,7 @@ class ChiefStore:
         result["source_ids"] = json.loads(result.pop("sources"))
         result["assignments"] = json.loads(result["assignments"])
         result["can_manage"] = owner
+        result["goal_id"] = ChiefStore.reserved_goal(db, row["id"])
         result["tasks"] = [
             dict(task)
             for task in db.execute(
@@ -105,6 +106,13 @@ class ChiefStore:
             )
         ]
         return result
+
+    @staticmethod
+    def reserved_goal(db: sqlite3.Connection, plan: str) -> str | None:
+        row = db.execute(
+            "SELECT goal_id FROM goal_stages WHERE plan_id = ? AND reserved = 1", (plan,)
+        ).fetchone()
+        return row["goal_id"] if row else None
 
     @staticmethod
     def _draft(row: sqlite3.Row, revision: int) -> None:
@@ -140,8 +148,9 @@ class ChiefStore:
         with self.store.connection() as db:
             self.store._visible(db, project, user_id)
             rows = db.execute(
-                """SELECT id, goal, revision, status, thread_id, updated_at
-                     FROM chief_plans WHERE project_id = ? ORDER BY rowid DESC LIMIT 40""",
+                """SELECT p.id, p.goal, p.revision, p.status, p.thread_id, p.updated_at, s.goal_id
+                     FROM chief_plans p LEFT JOIN goal_stages s ON s.plan_id = p.id AND s.reserved = 1
+                    WHERE p.project_id = ? ORDER BY p.rowid DESC LIMIT 40""",
                 (project,),
             ).fetchall()
         return [dict(row) for row in rows]
@@ -183,6 +192,8 @@ class ChiefStore:
             self.store._owner(db, project, user_id)
             row = self._row(db, project, plan)
             self._draft(row, draft.revision)
+            if self.reserved_goal(db, plan):
+                raise AssetError("goal_plan_reserved", 409)
             self._validate(db, project, json.loads(row["sources"]), draft.assignments, available)
             db.execute(
                 """UPDATE chief_plans SET goal = ?, assignments = ?, revision = revision + 1,
@@ -200,34 +211,46 @@ class ChiefStore:
             if row["status"] == "dispatched" and row["revision"] == revision:
                 return self._detail(db, row, True)
             self._draft(row, revision)
-            assignments = [
-                Assignment.model_validate(task) for task in json.loads(row["assignments"])
-            ]
-            self._validate(db, project, json.loads(row["sources"]), assignments, available)
-            thread_id = self.store._create_message(
-                db, project, user_id, "Chief 分工：" + row["goal"]
-            )["thread_id"]
-            for position, task in enumerate(assignments):
-                assigned = self.store._create_message(
-                    db,
-                    project,
-                    user_id,
-                    f"@{task.expert_id} {task.instruction}",
-                    thread_id,
-                    version_ids=tuple(task.version_ids),
-                    delivery=task.delivery.model_dump(),
-                )
-                db.execute(
-                    "INSERT INTO chief_plan_tasks (plan_id, position, task_id) VALUES (?, ?, ?)",
-                    (plan, position, assigned["task_id"]),
-                )
-            now = int(time.time())
-            db.execute(
-                """UPDATE chief_plans SET status = 'dispatched', thread_id = ?,
-                          confirmed_by = ?, dispatched_at = ?, updated_at = ? WHERE id = ?""",
-                (thread_id, user_id, now, now, plan),
+            if self.reserved_goal(db, plan):
+                raise AssetError("goal_plan_reserved", 409)
+            return self._dispatch(db, project, user_id, row, available)
+
+    def _dispatch(
+        self,
+        db: sqlite3.Connection,
+        project: str,
+        user_id: str,
+        row: sqlite3.Row,
+        available: set[str],
+    ) -> dict:
+        # The caller has checked owner, revision and the applicable approval gate.
+        plan = row["id"]
+        assignments = [Assignment.model_validate(task) for task in json.loads(row["assignments"])]
+        self._validate(db, project, json.loads(row["sources"]), assignments, available)
+        thread_id = self.store._create_message(db, project, user_id, "Chief 分工：" + row["goal"])[
+            "thread_id"
+        ]
+        for position, task in enumerate(assignments):
+            assigned = self.store._create_message(
+                db,
+                project,
+                user_id,
+                f"@{task.expert_id} {task.instruction}",
+                thread_id,
+                version_ids=tuple(task.version_ids),
+                delivery=task.delivery.model_dump(),
             )
-            return self._detail(db, self._row(db, project, plan), True)
+            db.execute(
+                "INSERT INTO chief_plan_tasks (plan_id, position, task_id) VALUES (?, ?, ?)",
+                (plan, position, assigned["task_id"]),
+            )
+        now = int(time.time())
+        db.execute(
+            """UPDATE chief_plans SET status = 'dispatched', thread_id = ?,
+                      confirmed_by = ?, dispatched_at = ?, updated_at = ? WHERE id = ?""",
+            (thread_id, user_id, now, now, plan),
+        )
+        return self._detail(db, self._row(db, project, plan), True)
 
     def candidate_context(
         self, project: str, user_id: str, source_ids: list[str], available: set[str]

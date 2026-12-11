@@ -34,6 +34,12 @@ const codes = {
   chief_model_timeout: "Chief 的模型响应超时，可以重试或手动创建草稿。",
   chief_quota: "当前账号的模型额度不足，可以手动创建草稿。",
   chief_invalid_suggestion: "模型没有返回合规分工，没有创建任务。可以重试或手动创建草稿。",
+  goal_plan_reserved: "这份 Chief 草稿已锁定给一个 Goal，请在该 Goal 内推进。",
+  goal_duplicate_plan: "同一个 Chief 草稿只能用于一个阶段。",
+  goal_inactive: "这个 Goal 当前不能执行该操作。",
+  goal_wrong_stage: "当前阶段已变化，请刷新 Goal 进度。",
+  goal_tasks_incomplete: "阶段任务还没有全部成功，请查看任务状态。",
+  goal_artifacts_unapproved: "每项任务都需要本次执行的已验收成果。",
   attachments_require_dispatch: "选资料或交付格式时，请在消息开头 @专家 派单。",
   run_not_archivable: "只有已完成的执行能归档。",
   already_reviewed: "成果已经复核，不能重复改判。",
@@ -82,6 +88,7 @@ function signedOut() {
   resetProjectAssets();
   resetExpertSessions();
   resetChiefPlanner();
+  resetGoalPanel();
   for (const id of ["projects", "threads", "messages", "members", "enabled", "brief-display"]) {
     el(id).replaceChildren();
   }
@@ -189,6 +196,7 @@ function drawGroup(group) {
   el("brief").value = group.brief;
   const owner = group.role === "owner";
   setChiefOwner(owner);
+  setGoalOwner(owner);
   el("manage").hidden = !owner;
   el("brief-form").hidden = !owner;
   const options = [...labels.entries()].filter(([id]) => !enabled.includes(id));
@@ -415,6 +423,7 @@ async function open(project, thread, save = true) {
     resetProjectAssets();
     resetExpertSessions();
     resetChiefPlanner();
+    resetGoalPanel();
   }
   if (previous.project !== project || previous.thread !== thread) el("reply-form").reset();
   el("group").hidden = true;
@@ -540,4 +549,5 @@ setInterval(async () => {
 setupProjectAssets();
 setupExpertSessions();
 setupChiefPlanner();
+setupGoalPanel();
 start();

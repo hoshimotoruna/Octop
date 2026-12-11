@@ -58,14 +58,14 @@ function chiefRequestInput() {
 }
 
 function refreshChiefControls() {
-  const editable = canManageChief && chiefPlan?.status === "draft";
+  const editable = canManageChief && chiefPlan?.status === "draft" && !chiefPlan.goal_id;
   el("chief-fields").disabled = !editable || chiefBusy;
   el("chief-actions").hidden = !editable;
   el("chief-confirm").disabled = !chiefPlan?.id || chiefDirty || chiefBusy;
   el("chief-add").disabled = el("chief-assignments").children.length >= 4;
   el("chief-description").textContent = !chiefPlan?.id
     ? "手工草稿尚未保存。"
-    : (chiefPlan.status === "dispatched" ? "已派发" : chiefDirty ? "未保存修改" : "待确认") + " · 版本 " + chiefPlan.revision;
+    : (chiefPlan.status === "dispatched" ? "已派发" : chiefPlan.goal_id ? "由阶段 Goal 管理" : chiefDirty ? "未保存修改" : "待确认") + " · 版本 " + chiefPlan.revision;
 }
 
 function markChiefDirty() {

@@ -18,7 +18,7 @@ from .assets import (
     model_attachments,
     task_inputs,
 )
-from .chief_schema import CHIEF_SCHEMA
+from .chief_schema import CHIEF_SCHEMA, GOAL_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -190,7 +190,7 @@ class ProjectStore:
         self.path.chmod(0o600)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA)
+            db.executescript(SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA + GOAL_SCHEMA)
         with self.connection(write=True) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] < 1:
                 # Legacy rows have no trustworthy start/end times. Never replay a prior run

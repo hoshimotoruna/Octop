@@ -26,3 +26,36 @@ CREATE TABLE IF NOT EXISTS chief_plan_tasks (
     PRIMARY KEY (plan_id, position)
 );
 """
+
+GOAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS staged_goals (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    title TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'active', 'completed', 'canceled')),
+    current_stage INTEGER,
+    author_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    completed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS staged_goals_project ON staged_goals(project_id);
+
+CREATE TABLE IF NOT EXISTS goal_stages (
+    goal_id TEXT NOT NULL REFERENCES staged_goals(id),
+    position INTEGER NOT NULL CHECK (position BETWEEN 1 AND 4),
+    plan_id TEXT NOT NULL REFERENCES chief_plans(id),
+    plan_revision INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    criteria TEXT NOT NULL,
+    require_artifacts INTEGER NOT NULL CHECK (require_artifacts IN (0, 1)),
+    reserved INTEGER NOT NULL DEFAULT 1 CHECK (reserved IN (0, 1)),
+    started_at INTEGER,
+    accepted_at INTEGER,
+    accepted_by TEXT,
+    evidence TEXT,
+    PRIMARY KEY (goal_id, position)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS goal_stages_reserved_plan
+    ON goal_stages(plan_id) WHERE reserved = 1;
+"""

@@ -706,6 +706,80 @@ def test_real_model(tmp_path):
             marker not in str(chief_input) for marker in markers
         )
 
+        plans = [
+            expect_status(
+                client.post(
+                    project_url + "/chief/plans",
+                    headers=a,
+                    json={
+                        "goal": title,
+                        "assignments": [
+                            {
+                                "expert_id": EXPERT,
+                                "instruction": "Respond with the word OK only.",
+                            }
+                        ],
+                    },
+                ),
+                201,
+            )
+            for title in ("Real Goal 1", "Real Goal 2")
+        ]
+        goal = expect_status(
+            client.post(
+                project_url + "/goals",
+                headers=a,
+                json={
+                    "title": "Real staged Goal",
+                    "stages": [
+                        {
+                            "plan_id": plan["id"],
+                            "revision": plan["revision"],
+                            "criteria": "One text result from this stage",
+                            "require_artifacts": index == 0,
+                        }
+                        for index, plan in enumerate(plans)
+                    ],
+                },
+            ),
+            201,
+        )
+        assert len(calls) == 4 and all(not stage["tasks"] for stage in goal["stages"])
+        goal_url = project_url + "/goals/" + goal["id"]
+        first = expect_status(client.post(goal_url + "/start", headers=a), 200)["stages"][0]
+        first_thread = project_url + "/threads/" + first["thread_id"]
+        reply = wait_for(lambda: task_status(client, b, first_thread, "succeeded"), timeout=85)
+        assert reply["result"] == calls[-1]["response"]["choices"][0]["message"]["content"].strip()
+        expect_status(client.post(goal_url + "/advance", headers=a, json={"position": 1}), 409)
+        output = expect_status(
+            client.post(
+                project_url + "/tasks/" + reply["task_id"] + "/artifacts",
+                headers=a,
+                json={"run_id": reply["run_id"]},
+            ),
+            201,
+        )
+        expect_status(
+            client.post(
+                project_url + "/artifacts/" + output["id"] + "/review",
+                headers=a,
+                json={"accept": True},
+            ),
+            200,
+        )
+        second = expect_status(
+            client.post(goal_url + "/advance", headers=a, json={"position": 1}), 200
+        )["stages"][1]
+        second_thread = project_url + "/threads/" + second["thread_id"]
+        final = wait_for(lambda: task_status(client, b, second_thread, "succeeded"), timeout=85)
+        assert final["result"] == calls[-1]["response"]["choices"][0]["message"]["content"].strip()
+        assert len(calls) == 6
+        complete = expect_status(
+            client.post(goal_url + "/advance", headers=a, json={"position": 2}), 200
+        )
+        assert complete["status"] == "completed"
+        assert complete["stages"][0]["evidence"][0]["artifact_id"] == output["id"]
+
     with octop_process(home, env, port) as client:
         b = login(client, "wb-member", password)
         for discussion, message_id, result in cases:

@@ -35,6 +35,7 @@
     .task-list-button[aria-current] { border-color: #357556; font-weight: 700; }
     .file-list { margin: .4rem 0; }
     .file-list li { margin-bottom: .25rem; }
+    #goal-form input[type=checkbox] { width: auto; margin-left: .5rem; }
     .task-actions button { margin-right: .5rem; }
     .task { background: #edf6f0; padding: .65rem; border-left: .24rem solid #357556; }
     #status { min-height: 1.6em; }
@@ -43,6 +44,7 @@
   <script src="./workspace/workbench-assets.js" defer></script>
   <script src="./workspace/workbench-sessions.js" defer></script>
   <script src="./workspace/workbench-chief.js" defer></script>
+  <script src="./workspace/workbench-goals.js" defer></script>
   <script src="./workspace/workbench.js" defer></script>
 </head>
 <body>
@@ -137,6 +139,20 @@
             </fieldset>
             <p id="chief-result"></p>
           </section>
+        </details>
+        <details class="panel" id="goal-panel">
+          <summary>分阶段 Goal</summary>
+          <p class="muted">选用已保存的 Chief 草稿，每次只派发当前阶段。保存 Goal 不派单。</p>
+          <form id="goal-form" hidden>
+            <label for="goal-title">Goal 名称</label>
+            <input id="goal-title" maxlength="180" required>
+            <div id="goal-stages-input"></div>
+            <button type="button" id="goal-add-stage">添加阶段</button>
+            <button type="submit">保存 Goal 草稿</button>
+          </form>
+          <button id="goal-refresh" type="button">刷新 Goal 进度</button>
+          <ul id="goal-list" aria-label="Goal 列表"></ul>
+          <section id="goal-detail" aria-label="Goal 详情" hidden></section>
         </details>
         <section class="panel" aria-label="项目群聊">
           <h3>项目群聊</h3>

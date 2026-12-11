@@ -16,6 +16,7 @@ from .assets import MAX_ATTACHMENTS, MAX_UPLOAD, AssetError, AssetStore
 from .chief import ChiefStore, DraftInput, EditInput, PlanningInput, RevisionInput, suggest
 from .contracts import DeliveryInput, Key
 from .dispatch import catalog_experts, run_queue
+from .goals import AdvanceInput, GoalInput, GoalStore
 from .store import (
     ExpertNotEnabled,
     InstructionRequired,
@@ -90,6 +91,7 @@ class WorkbenchExtension:
         store = self.store_for(server)
         assets = AssetStore(store)
         plans = ChiefStore(store)
+        goals = GoalStore(store, plans)
         router = APIRouter(prefix="/api/project-workbench")
 
         @app.get("/workspace", include_in_schema=False)
@@ -115,6 +117,10 @@ class WorkbenchExtension:
         @app.get("/workspace/workbench-chief.js", include_in_schema=False)
         def chief_script():
             return FileResponse(ASSETS / "workbench-chief.js", media_type="text/javascript")
+
+        @app.get("/workspace/workbench-goals.js", include_in_schema=False)
+        def goal_script():
+            return FileResponse(ASSETS / "workbench-goals.js", media_type="text/javascript")
 
         async def asset_error(_request, exc: AssetError):
             return JSONResponse({"detail": exc.code}, status_code=exc.status)
@@ -330,6 +336,32 @@ class WorkbenchExtension:
             return plans.confirm(
                 project_id, str(user.id), plan_id, body.revision, set(catalog_experts(server))
             )
+
+        @router.get("/projects/{project_id}/goals")
+        def list_goals(project_id: str, user: User):
+            return goals.list(project_id, str(user.id))
+
+        @router.post("/projects/{project_id}/goals", status_code=201)
+        def create_goal(project_id: str, body: GoalInput, user: User):
+            return goals.create(project_id, str(user.id), body, set(catalog_experts(server)))
+
+        @router.get("/projects/{project_id}/goals/{goal_id}")
+        def get_goal(project_id: str, goal_id: str, user: User):
+            return goals.get(project_id, str(user.id), goal_id)
+
+        @router.post("/projects/{project_id}/goals/{goal_id}/start")
+        def start_goal(project_id: str, goal_id: str, user: User):
+            return goals.start(project_id, str(user.id), goal_id, set(catalog_experts(server)))
+
+        @router.post("/projects/{project_id}/goals/{goal_id}/advance")
+        def advance_goal(project_id: str, goal_id: str, body: AdvanceInput, user: User):
+            return goals.advance(
+                project_id, str(user.id), goal_id, body.position, set(catalog_experts(server))
+            )
+
+        @router.post("/projects/{project_id}/goals/{goal_id}/cancel")
+        def cancel_goal(project_id: str, goal_id: str, user: User):
+            return goals.cancel(project_id, str(user.id), goal_id)
 
         app.include_router(router)
 
