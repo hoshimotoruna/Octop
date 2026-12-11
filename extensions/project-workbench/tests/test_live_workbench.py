@@ -11,9 +11,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -84,6 +85,8 @@ def model_fixture() -> Iterator[tuple[int, list[dict]]]:
             else:
                 if context["instruction"] == "answer in A":
                     time.sleep(1.2)
+                if context["instruction"] == "hold the worker":
+                    time.sleep(5)
                 self.send_response(200)
                 answer = "已分析：" + context["project_brief"]
                 result = {
@@ -104,7 +107,8 @@ def model_fixture() -> Iterator[tuple[int, list[dict]]]:
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(data)
 
         def log_message(self, *args):
             pass
@@ -114,6 +118,40 @@ def model_fixture() -> Iterator[tuple[int, list[dict]]]:
         thread.start()
         try:
             yield server.server_port, calls
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@contextmanager
+def record_real_inference(provider: str):
+    """Forward real requests to the local model and retain synthetic inputs for assertions."""
+    calls: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path != "/v1/chat/completions":
+                self.send_error(404)
+                return
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            with httpx.Client(trust_env=False, timeout=75) as client:
+                result = client.post(provider.rstrip("/") + "/chat/completions", json=body)
+            calls.append({"input": body, "response": result.json(), "status": result.status_code})
+            self.send_response(result.status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(result.content)))
+            self.end_headers()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(result.content)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1", calls
         finally:
             server.shutdown()
             thread.join()
@@ -207,6 +245,43 @@ def browser_acceptance(client, password, a_path, b_path, a_thread, executable):
             expect(guest.locator("#messages")).to_contain_text(
                 "已分析：A-only-material", timeout=15_000
             )
+
+            # The server receives the message, but the browser loses the HTTP response.
+            a = login(client, "wb-owner", password)
+            old_ids = {item["id"] for item in detail(client, a, a_path + "/tasks")["items"]}
+            replay_ids = []
+
+            def lose_response(route):
+                if route.request.method != "POST":
+                    route.continue_()
+                    return
+                replay_ids.append(route.request.post_data_json["request_id"])
+                assert route.fetch().status == 201
+                route.abort("failed")
+
+            route_pattern = "**/api/project-workbench/projects/*/threads"
+            guest.route(route_pattern, lose_response)
+            guest.get_by_label("新讨论").fill(f"@{EXPERT} browser uncertain")
+            guest.get_by_role("button", name="发送消息").click()
+            expect(guest.get_by_role("status")).not_to_be_empty()
+            expect(guest.get_by_label("新讨论")).to_have_value(f"@{EXPERT} browser uncertain")
+            guest.unroute(route_pattern, lose_response)
+
+            with guest.expect_request(
+                lambda request: request.method == "POST" and request.url.endswith("/threads")
+            ) as retry:
+                guest.get_by_role("button", name="发送消息").click()
+            assert retry.value.post_data_json["request_id"] == replay_ids[0]
+            expect(guest.locator("#messages")).to_contain_text(
+                "已分析：A-only-material", timeout=15_000
+            )
+            current_tasks = detail(client, a, a_path + "/tasks")["items"]
+            assert len({item["id"] for item in current_tasks} - old_ids) == 1
+
+            guest.get_by_role("button", name="查看任务").last.click()
+            expect(guest.get_by_role("heading", name="任务详情")).to_be_visible()
+            expect(guest.get_by_role("list", name="执行记录")).to_contain_text("第 1 次 · 已完成")
+            expect(guest.get_by_role("link", name="回到原讨论串")).to_be_visible()
 
             guest.goto(f"{url}?project={b_id}&thread={a_thread}")
             expect(guest.get_by_role("status")).to_contain_text("没有访问权限")
@@ -345,21 +420,179 @@ def test_live_workbench(tmp_path):
                 context = json.dumps(call)
                 assert f"{letter}-only-discussion" in context
                 assert f"{other}-only-" not in context
-            post(client, b, ta, f"@{EXPERT} simulate failure")
+            failure = post(client, b, ta, f"@{EXPERT} simulate failure")
             card = wait_for(lambda: task_status(client, b, ta, "failed"))
             assert card["error"] == "execution_failed" and card["result"] is None
             assert "PRIVATE_PROVIDER_ERROR" not in str(card)
+            failed_path = a_path + "/tasks/" + failure["task_id"]
+            expect_status(client.get(failed_path, headers=outsider), 404)
+            expect_status(client.get(b_path + "/tasks/" + failure["task_id"], headers=b), 404)
+            first_run = detail(client, b, failed_path)["run_id"]
+            run_input = {"run_id": first_run}
+            expect_status(
+                client.post(failed_path + "/retry", headers=outsider, json=run_input), 404
+            )
+            retry_url = failed_path + "/retry"
+            retry = expect_status(client.post(retry_url, headers=b, json=run_input), 202)
+            assert expect_status(client.post(retry_url, headers=a, json=run_input), 202) == retry
+            wait_for(
+                lambda: (
+                    (task := detail(client, b, failed_path))["status"] == "failed"
+                    and task["run_id"] == retry["run_id"]
+                )
+            )
+            runs = detail(client, b, failed_path)["runs"]
+            assert [(run["attempt"], run["status"]) for run in runs] == [
+                (2, "failed"),
+                (1, "failed"),
+            ]
+            assert "PRIVATE_PROVIDER_ERROR" not in str(runs)
+
+            hold = post(client, b, tb, f"@{EXPERT} hold the worker")
+            hold_path = b_path + "/tasks/" + hold["task_id"]
+            wait_for(lambda: detail(client, b, hold_path)["status"] == "running")
+            cancel = post(client, b, tb, f"@{EXPERT} do not run")
+            cancel_path = b_path + "/tasks/" + cancel["task_id"]
+            queued = detail(client, b, cancel_path)
+            assert queued["status"] == "queued"
+            expect_status(
+                client.post(cancel_path + "/cancel", headers=b, json={"run_id": queued["run_id"]}),
+                200,
+            )
+            assert detail(client, b, cancel_path)["status"] == "canceled"
+            wait_for(lambda: detail(client, b, hold_path)["status"] == "succeeded")
+            assert not any(c["instruction"] == "do not run" for c in calls)
 
             if os.environ.get("WORKBENCH_BROWSER") == "1":
                 browser_acceptance(
                     client, password, a_path, b_path, a_id, os.environ.get("CHROMIUM_EXECUTABLE")
                 )
 
+            before_stop = post(client, b, tb, f"@{EXPERT} hold the worker")
+            stopped_path = b_path + "/tasks/" + before_stop["task_id"]
+            wait_for(lambda: detail(client, b, stopped_path)["status"] == "running")
+
         with octop_process(home, env, port) as client:
             a = login(client, "wb-owner", password)
             b = login(client, "wb-member", password)
             assert detail(client, a, a_path)["members"][1]["username"] == "wb-member"
             assert detail(client, b, b_path)["brief"] == "B-only-material"
-            assert detail(client, b, ta)[-1]["status"] == "failed"
-            assert detail(client, b, tb)[-1]["result"] == "已分析：B-only-material"
+            assert detail(client, b, failed_path)["status"] == "failed"
+            assert len(detail(client, b, failed_path)["runs"]) == 2
+            assert detail(client, b, cancel_path)["status"] == "canceled"
+            stopped = detail(client, b, stopped_path)
+            assert stopped["status"] == "interrupted" and len(stopped["runs"]) == 1
+            assert detail(client, b, tb)[1]["result"] == "已分析：B-only-material"
             expect_status(client.get(b_path, headers=a), 404)
+
+
+def test_real_model(tmp_path):
+    provider = os.environ.get("WORKBENCH_REAL_MODEL_URL")
+    if not provider:
+        pytest.skip("Set WORKBENCH_REAL_MODEL_URL to an OpenAI-compatible local inference server")
+    model = os.environ.get("WORKBENCH_REAL_MODEL_ID")
+    assert model, "Set WORKBENCH_REAL_MODEL_ID"
+    assert urlparse(provider).hostname in {"127.0.0.1", "::1", "localhost"}, (
+        "The smoke test uses a local model and runs without credentials"
+    )
+    with closing(socket.socket()) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    home = tmp_path / "real-instance"
+    home.mkdir()
+    password = "Workbench9" + secrets.token_hex(12)
+    env = {
+        **os.environ,
+        "OCTOP_HOME": str(home),
+        "OCTOP_ADMIN_PASSWORD": password,
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+    }
+    subprocess.run(
+        [sys.executable, "-m", "octop", "init", "--yes", "--admin-username", "wb-owner"],
+        env=env,
+        check=True,
+    )
+    markers = ("RED-ASTER-41", "BLUE-LOTUS-82")
+    cases = []
+    with (
+        record_real_inference(provider) as (proxy, calls),
+        octop_process(home, env, port) as client,
+    ):
+        a = login(client, "wb-owner", password)
+        expect_status(
+            client.post(
+                "/api/users", headers=a, json={"username": "wb-member", "password": password}
+            ),
+            201,
+        )
+        b = login(client, "wb-member", password)
+        expect_status(
+            client.post(
+                "/api/admin/providers",
+                headers=a,
+                json={
+                    "name": "workbench-local-model",
+                    "kind": "openai",
+                    "base_url": proxy,
+                    "api_key": "local-test-only",
+                    "models": [{"id": model, "name": model, "visibility": "all"}],
+                },
+            ),
+            201,
+        )
+
+        for owner, outsider, own, other in zip(
+            (a, b), (b, a), markers, reversed(markers), strict=True
+        ):
+            path = API + "/" + create_project(client, owner, "Real model test")
+            expect_status(client.get(path, headers=outsider), 404)
+            expect_status(
+                client.put(path + "/experts", headers=owner, json={"expert_id": EXPERT}), 204
+            )
+            expect_status(
+                client.put(path + "/brief", headers=owner, json={"body": f"Project code: {own}"}),
+                204,
+            )
+            if owner is a:
+                expect_status(
+                    client.put(path + "/members", headers=a, json={"username": "wb-member"}), 204
+                )
+            letter = "A" if owner is a else "B"
+            thread = post(client, b, path + "/threads", f"Synthetic thread {letter}.")
+            discussion = path + "/threads/" + thread["id"]
+            sent = post(
+                client,
+                b,
+                discussion,
+                f"@{EXPERT} Give one shell echo command to print the project code. "
+                "Take the code from the project_brief field, not the thread.",
+            )
+            answer = wait_for(
+                lambda page=discussion: task_status(client, b, page, "succeeded"), timeout=85
+            )
+            assert answer["task_id"] == sent["task_id"]
+            call = calls[-1]
+            assert call["status"] == 200
+            assert call["input"]["model"] == model
+            assert not call["input"].get("tools")
+            context = json.loads(call["input"]["messages"][-1]["content"])
+            assert context["project_brief"] == f"Project code: {own}"
+            assert context["thread"][0]["message"] == f"Synthetic thread {letter}."
+            assert other not in json.dumps(call["input"])
+            response = call["response"]["choices"][0]["message"]["content"]
+            # Verify genuine provider output reached this discussion; scope is proven
+            # by the captured provider input, not by trusting a model to follow a prompt.
+            assert answer["result"] == response.strip() and other not in answer["result"]
+            cases.append((discussion, sent["id"], answer["result"]))
+            if owner is b:
+                expect_status(client.get(discussion, headers=a), 404)
+        assert len(calls) == 2
+
+    with octop_process(home, env, port) as client:
+        b = login(client, "wb-member", password)
+        for discussion, message_id, result in cases:
+            assert any(
+                message["id"] == message_id and message["result"] == result
+                for message in detail(client, b, discussion)
+            )

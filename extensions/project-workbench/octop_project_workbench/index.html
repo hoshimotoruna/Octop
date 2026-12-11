@@ -31,6 +31,9 @@
     .body { white-space: pre-wrap; overflow-wrap: anywhere; }
     .muted, time { color: #4e6056; font-size: .91rem; }
     .message { margin: .55rem 0; }
+    .task-list-button { display: block; width: 100%; background: #eff5f1; color: #192720; text-align: left; }
+    .task-list-button[aria-current] { border-color: #357556; font-weight: 700; }
+    .task-actions button { margin-right: .5rem; }
     .task { background: #edf6f0; padding: .65rem; border-left: .24rem solid #357556; }
     #status { min-height: 1.6em; }
     @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
@@ -99,6 +102,17 @@
             <div id="reply-mentions"></div>
             <button type="submit">发送回复</button>
           </form>
+        </section>
+        <section class="panel" id="tasks-panel" aria-labelledby="tasks-title">
+          <h3 id="tasks-title">项目任务</h3>
+          <p id="tasks-empty" class="muted" hidden>暂无派单。</p>
+          <ul id="tasks" aria-label="任务列表"></ul>
+          <button id="tasks-newer" type="button" hidden>更新的任务</button>
+          <button id="tasks-older" type="button" hidden>更早的任务</button>
+          <section id="task-detail" hidden aria-labelledby="task-title">
+            <h3 id="task-title">任务详情</h3>
+            <div id="task-content"></div>
+          </section>
         </section>
       </section>
     </div>

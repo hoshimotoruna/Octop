@@ -1,22 +1,29 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from contextlib import suppress
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, StringConstraints
 
 from octop.api.deps import current_user
 
 from .dispatch import catalog_experts, run_queue
-from .store import ExpertNotEnabled, OwnerRequired, ProjectNotFound, ProjectStore
+from .store import (
+    ExpertNotEnabled,
+    InstructionRequired,
+    OwnerRequired,
+    ProjectNotFound,
+    ProjectStore,
+    RequestConflict,
+    TaskOperatorRequired,
+    TaskStateConflict,
+)
 
 ASSETS = Path(__file__).parent
-MENTION = re.compile(r"^@([a-z0-9][a-z0-9_-]{0,127})(?=\s|$)", re.IGNORECASE | re.ASCII)
 User = Annotated[object, Depends(current_user)]
 
 
@@ -32,22 +39,21 @@ class ExpertInput(BaseModel):
     expert_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
 
 
+Key = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
 class MessageInput(BaseModel):
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    # Existing API callers may omit it. The workbench always sends a request ID.
+    request_id: Key | None = None
+
+
+class RunInput(BaseModel):
+    run_id: Key
 
 
 class BriefInput(BaseModel):
     body: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)]
-
-
-def parse_mention(body: str) -> tuple[str, str] | None:
-    match = MENTION.match(body)
-    if match is None:
-        return None
-    instruction = body[match.end() :].strip()
-    if not instruction:
-        raise HTTPException(status_code=422, detail="instruction_required")
-    return match[1], instruction
 
 
 class WorkbenchExtension:
@@ -79,34 +85,40 @@ class WorkbenchExtension:
         @app.get("/workspace", include_in_schema=False)
         def workbench():
             return FileResponse(
-                ASSETS / "index.html", media_type="text/html", headers={"Cache-Control": "no-store"}
+                ASSETS / "index.html",
+                media_type="text/html",
+                headers={"Cache-Control": "no-store"},
             )
 
         @app.get("/workspace/workbench.js", include_in_schema=False)
         def workbench_script():
             return FileResponse(ASSETS / "workbench.js", media_type="text/javascript")
 
-        async def not_found(_request, _exc):
-            return JSONResponse({"detail": "not_found"}, status_code=404)
+        def project_error(code, status):
+            async def handle(_request, _exc):
+                return JSONResponse({"detail": code}, status_code=status)
 
-        async def forbidden(_request, _exc):
-            return JSONResponse({"detail": "owner_required"}, status_code=403)
+            return handle
 
-        async def expert_not_enabled(_request, _exc):
-            return JSONResponse({"detail": "expert_not_enabled"}, status_code=422)
-
-        app.add_exception_handler(ProjectNotFound, not_found)
-        app.add_exception_handler(OwnerRequired, forbidden)
-        app.add_exception_handler(ExpertNotEnabled, expert_not_enabled)
+        for exception, code, status in (
+            (ProjectNotFound, "not_found", 404),
+            (OwnerRequired, "owner_required", 403),
+            (ExpertNotEnabled, "expert_not_enabled", 422),
+            (InstructionRequired, "instruction_required", 422),
+            (RequestConflict, "request_conflict", 409),
+            (TaskOperatorRequired, "task_operator_required", 403),
+            (TaskStateConflict, "task_state_conflict", 409),
+        ):
+            app.add_exception_handler(exception, project_error(code, status))
 
         def username(user_id: str) -> str:
             actor = server.user_manager.get_by_id(int(user_id))
             return actor.username if actor else "已停用用户"
 
-        def post_message(project_id, user_id, body, thread_id=None):
-            # Reject an outsider before any validation that depends on the selected project.
-            store.project(project_id, user_id)
-            return store.create_message(project_id, user_id, body, thread_id, parse_mention(body))
+        def post_message(project_id, user_id, body: MessageInput, thread_id=None):
+            return store.create_message(
+                project_id, user_id, body.body, thread_id, request_id=body.request_id
+            )
 
         @router.get("/projects")
         def list_projects(user: User):
@@ -121,7 +133,10 @@ class WorkbenchExtension:
             data = store.group(project_id, str(user.id))
             owner_id = data.pop("owner_id")
             data["members"] = [
-                {"username": username(uid), "role": "owner" if uid == owner_id else "member"}
+                {
+                    "username": username(uid),
+                    "role": "owner" if uid == owner_id else "member",
+                }
                 for uid in [owner_id, *data.pop("member_ids")]
             ]
             return data
@@ -155,7 +170,7 @@ class WorkbenchExtension:
 
         @router.post("/projects/{project_id}/threads", status_code=201)
         def create_thread(project_id: str, body: MessageInput, user: User):
-            return post_message(project_id, str(user.id), body.body)
+            return post_message(project_id, str(user.id), body)
 
         @router.get("/projects/{project_id}/threads/{thread_id}")
         def discussion(project_id: str, thread_id: str, user: User):
@@ -166,7 +181,40 @@ class WorkbenchExtension:
 
         @router.post("/projects/{project_id}/threads/{thread_id}", status_code=201)
         def reply(project_id: str, thread_id: str, body: MessageInput, user: User):
-            return post_message(project_id, str(user.id), body.body, thread_id)
+            return post_message(project_id, str(user.id), body, thread_id)
+
+        @router.get("/projects/{project_id}/tasks")
+        def list_tasks(
+            project_id: str,
+            user: User,
+            before: Key | None = None,
+            limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        ):
+            return store.tasks(project_id, str(user.id), before, limit)
+
+        @router.get("/projects/{project_id}/tasks/{task_id}")
+        def task_detail(project_id: str, task_id: str, user: User):
+            data = store.task_detail(project_id, str(user.id), task_id)
+            data["author"] = username(data["author_id"])
+            for run in data["runs"]:
+                run["actor"] = username(run["actor_id"])
+            return data
+
+        @router.post("/projects/{project_id}/tasks/{task_id}/retry", status_code=202)
+        def retry_task(project_id: str, task_id: str, body: RunInput, user: User):
+            return {
+                "run_id": store.change_run(
+                    project_id, str(user.id), task_id, body.run_id, retry=True
+                )
+            }
+
+        @router.post("/projects/{project_id}/tasks/{task_id}/cancel")
+        def cancel_task(project_id: str, task_id: str, body: RunInput, user: User):
+            return {
+                "run_id": store.change_run(
+                    project_id, str(user.id), task_id, body.run_id, retry=False
+                )
+            }
 
         app.include_router(router)
 
