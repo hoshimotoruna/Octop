@@ -1,0 +1,365 @@
+"""Run against an installed extension, a real Octop process and a local model fixture."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+import httpx
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+API = "/api/project-workbench/projects"
+EXPERT = "ops-engineer"
+
+
+def wait_for(callback, timeout=25):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = callback()
+        if result:
+            return result
+        time.sleep(0.2)
+    pytest.fail("Timed out waiting for Octop")
+
+
+@contextmanager
+def octop_process(home, env, port):
+    log = home / "test-server.log"
+    with log.open("ab") as output:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "octop", "run", "--host", "127.0.0.1", "--port", str(port)],
+            env=env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+
+                def healthy():
+                    if proc.poll() is not None:
+                        pytest.fail(log.read_text()[-5000:])
+                    try:
+                        return client.get("/api/health", timeout=1).is_success
+                    except httpx.TransportError:
+                        return False
+
+                wait_for(healthy)
+                yield client
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+@contextmanager
+def model_fixture() -> Iterator[tuple[int, list[dict]]]:
+    """Records real provider requests but never calls an external model."""
+    calls: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            messages = body["messages"]
+            context = json.loads(messages[-1]["content"])
+            calls.append({"system": messages[0]["content"], **context, "tools": body.get("tools")})
+            if context["instruction"] == "simulate failure":
+                self.send_response(400)
+                result = {
+                    "error": {"message": "PRIVATE_PROVIDER_ERROR", "type": "invalid_request_error"}
+                }
+            else:
+                if context["instruction"] == "answer in A":
+                    time.sleep(1.2)
+                self.send_response(200)
+                answer = "已分析：" + context["project_brief"]
+                result = {
+                    "id": "chatcmpl-workbench-test",
+                    "object": "chat.completion",
+                    "created": int(time.time()),
+                    "model": body["model"],
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": answer},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17},
+                }
+            data = json.dumps(result).encode()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, calls
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def expect_status(response, status):
+    assert response.status_code == status, response.text
+    return response.json() if status != 204 else None
+
+
+def login(client, username, password):
+    body = expect_status(
+        client.post("/api/auth/login", json={"username": username, "password": password}), 200
+    )
+    return {"Authorization": "Bearer " + body["access_token"]}
+
+
+def create_project(client, session, name):
+    return expect_status(client.post(API, json={"name": name}, headers=session), 201)["id"]
+
+
+def post(client, session, path, body):
+    return expect_status(client.post(path, headers=session, json={"body": body}), 201)
+
+
+def detail(client, session, path):
+    return expect_status(client.get(path, headers=session), 200)
+
+
+def task_status(client, session, path, state):
+    messages = detail(client, session, path)
+    item = messages[-1]
+    if item["status"] in ("succeeded", "failed"):
+        assert item["status"] == state, item
+        return item
+    return None
+
+
+def browser_acceptance(client, password, a_path, b_path, a_thread, executable):
+    url = str(client.base_url) + "/workspace"
+
+    def login_page(page, username, *, remember=True):
+        # Authenticate with the real Octop API, then use the same token storage
+        # as the dashboard. This test does not depend on a login widget.
+        token = login(client, username, password)["Authorization"].removeprefix("Bearer ")
+        page.goto(url)
+        page.evaluate(
+            """([remember, token]) => {
+                (remember ? localStorage : sessionStorage).setItem('auth_token', token);
+            }""",
+            [remember, token],
+        )
+        page.reload()
+
+    a_id, b_id = (path.rsplit("/", 1)[-1] for path in (a_path, b_path))
+    with sync_playwright() as playwright:
+        launch_args = {"executable_path": executable} if executable else {}
+        with playwright.chromium.launch(**launch_args) as browser:
+            owner = browser.new_page()
+            login_page(owner, "wb-owner")
+            owner.goto(url)
+            owner.get_by_label("项目名称").fill("browser project")
+            owner.get_by_role("button", name="创建项目").click()
+            expect(owner.get_by_role("heading", name="browser project")).to_be_visible()
+            owner.reload()
+            expect(owner.get_by_role("heading", name="browser project")).to_be_visible()
+
+            guest = browser.new_page()
+            login_page(guest, "wb-guest", remember=False)
+            guest.goto(f"{url}?project={a_id}")
+            expect(guest.get_by_role("status")).to_contain_text("没有访问权限")
+            expect(guest.locator("#group")).to_be_hidden()
+            expect(guest.get_by_text("project A", exact=True)).to_have_count(0)
+
+            owner.goto(f"{url}?project={a_id}")
+            expect(owner.get_by_role("heading", name="project A")).to_be_visible()
+            owner.get_by_text("项目管理", exact=True).click()
+            owner.get_by_label("已有 Octop 用户名").fill("wb-guest")
+            owner.get_by_role("button", name="添加成员").click()
+            expect(owner.locator("#members")).to_contain_text("wb-guest")
+            guest.reload()
+            expect(guest.get_by_role("heading", name="project A")).to_be_visible()
+            expect(guest.locator("#manage")).to_be_hidden()
+            guest.get_by_label("新讨论").fill("browser group message")
+            guest.get_by_role("button", name="发送消息").click()
+            expect(guest.get_by_role("heading", name="讨论串")).to_be_visible()
+            guest.get_by_role("button", name="@运维工程师 Ops").last.click()
+            expect(guest.get_by_label("回复", exact=True)).to_have_value(f"@{EXPERT} ")
+            guest.get_by_label("回复", exact=True).fill(f"@{EXPERT} browser reply")
+            guest.get_by_role("button", name="发送回复").click()
+            expect(guest.locator("#messages")).to_contain_text(
+                "已分析：A-only-material", timeout=15_000
+            )
+
+            guest.goto(f"{url}?project={b_id}&thread={a_thread}")
+            expect(guest.get_by_role("status")).to_contain_text("没有访问权限")
+            expect(guest.get_by_text("A-only-material")).to_have_count(0)
+
+
+def test_live_workbench(tmp_path):
+    with closing(socket.socket()) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    home = tmp_path / "instance"
+    home.mkdir()
+    password = "Workbench9" + secrets.token_hex(10)
+    env = {
+        **os.environ,
+        "OCTOP_HOME": str(home),
+        "OCTOP_ADMIN_PASSWORD": password,
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+    }
+    subprocess.run(
+        [sys.executable, "-m", "octop", "init", "--yes", "--admin-username", "wb-owner"],
+        env=env,
+        check=True,
+    )
+    # Simulate upgrading 0.1.0 without changing its existing project ownership.
+    old_db = home / "project-workbench" / "projects.sqlite3"
+    old_db.parent.mkdir()
+    with closing(sqlite3.connect(old_db)) as db, db:
+        db.execute(
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO projects VALUES ('legacy-project', '1', 'Before extension upgrade')"
+        )
+
+    with model_fixture() as (model_port, calls):
+        with octop_process(home, env, port) as client:
+            a = login(client, "wb-owner", password)
+            for name in ["wb-member", "wb-guest"]:
+                expect_status(
+                    client.post(
+                        "/api/users", headers=a, json={"username": name, "password": password}
+                    ),
+                    201,
+                )
+            b = login(client, "wb-member", password)
+            outsider = login(client, "wb-guest", password)
+            expect_status(client.get(API), 401)
+            assert "项目工作台" in client.get("/workspace").text
+            assert "workbench" in client.get("/workspace/workbench.js").text
+            assert detail(client, a, API + "/legacy-project")["name"] == "Before extension upgrade"
+            expect_status(client.get(API + "/legacy-project", headers=b), 404)
+            a_path = API + "/" + create_project(client, a, "project A")
+            b_path = API + "/" + create_project(client, b, "project B")
+            assert [p["name"] for p in detail(client, b, API)] == ["project B"]
+            expect_status(client.get(a_path, headers=b), 404)
+            expect_status(client.get(b_path, headers=a), 404)
+
+            expect_status(
+                client.put(a_path + "/members", headers=a, json={"username": "wb-member"}), 204
+            )
+            assert {p["name"] for p in detail(client, b, API)} == {"project A", "project B"}
+            expect_status(
+                client.put(a_path + "/members", headers=b, json={"username": "wb-guest"}), 403
+            )
+            expect_status(
+                client.put(a_path + "/members", headers=a, json={"username": "no-such-user"}), 404
+            )
+            expect_status(client.put(a_path + "/brief", headers=b, json={"body": "tamper"}), 403)
+            for path, owner, letter in [(a_path, a, "A"), (b_path, b, "B")]:
+                expect_status(
+                    client.put(
+                        path + "/brief", headers=owner, json={"body": f"{letter}-only-material"}
+                    ),
+                    204,
+                )
+
+            a_id = post(client, a, a_path + "/threads", "A-only-discussion")["id"]
+            b_id = post(client, b, b_path + "/threads", "B-only-discussion")["id"]
+            ta, tb = a_path + "/threads/" + a_id, b_path + "/threads/" + b_id
+            post(client, b, ta, "member reply")
+            assert detail(client, a, ta)[1]["author"] == "wb-member"
+            for path in [a_path, a_path + "/threads", ta, b_path, tb]:
+                expect_status(client.get(path, headers=outsider), 404)
+            expect_status(client.post(ta, headers=outsider, json={"body": "outside"}), 404)
+            expect_status(client.get(a_path + "/threads/" + b_id, headers=b), 404)
+            expect_status(
+                client.post(b_path + "/threads/" + a_id, headers=b, json={"body": "wrong thread"}),
+                404,
+            )
+
+            assert any(e["id"] == EXPERT for e in detail(client, a, "/api/experts"))
+            expect_status(
+                client.put(a_path + "/experts", headers=b, json={"expert_id": EXPERT}), 403
+            )
+            expect_status(client.post(ta, headers=b, json={"body": f"@{EXPERT} not enabled"}), 422)
+            assert len(detail(client, a, ta)) == 2
+            for path, owner in [(a_path, a), (b_path, b)]:
+                expect_status(
+                    client.put(path + "/experts", headers=owner, json={"expert_id": EXPERT}), 204
+                )
+
+            expect_status(
+                client.post(
+                    "/api/admin/providers",
+                    headers=a,
+                    json={
+                        "name": "workbench-fixture",
+                        "kind": "openai",
+                        "base_url": f"http://127.0.0.1:{model_port}/v1",
+                        "api_key": "local-test-only",
+                        "models": [
+                            {
+                                "id": "gpt-4o-mini",
+                                "name": "Workbench fixture",
+                                "visibility": "all",
+                            }
+                        ],
+                    },
+                ),
+                201,
+            )
+            for path, letter in [(ta, "A"), (tb, "B")]:
+                sent = post(client, b, path, f"@{EXPERT} answer in {letter}")
+                if letter == "A":
+                    wait_for(lambda: detail(client, b, ta)[-1]["status"] == "running")
+                card = wait_for(lambda p=path: task_status(client, b, p, "succeeded"))
+                assert card["task_id"] == sent["task_id"]
+                assert card["result"] == f"已分析：{letter}-only-material"
+            assert len(calls) == 2
+            for call, letter, other in zip(calls, "AB", "BA", strict=True):
+                assert "运维工程师" in call["system"]
+                assert call["tools"] is None
+                assert f"{letter}-only-material" == call["project_brief"]
+                context = json.dumps(call)
+                assert f"{letter}-only-discussion" in context
+                assert f"{other}-only-" not in context
+            post(client, b, ta, f"@{EXPERT} simulate failure")
+            card = wait_for(lambda: task_status(client, b, ta, "failed"))
+            assert card["error"] == "execution_failed" and card["result"] is None
+            assert "PRIVATE_PROVIDER_ERROR" not in str(card)
+
+            if os.environ.get("WORKBENCH_BROWSER") == "1":
+                browser_acceptance(
+                    client, password, a_path, b_path, a_id, os.environ.get("CHROMIUM_EXECUTABLE")
+                )
+
+        with octop_process(home, env, port) as client:
+            a = login(client, "wb-owner", password)
+            b = login(client, "wb-member", password)
+            assert detail(client, a, a_path)["members"][1]["username"] == "wb-member"
+            assert detail(client, b, b_path)["brief"] == "B-only-material"
+            assert detail(client, b, ta)[-1]["status"] == "failed"
+            assert detail(client, b, tb)[-1]["result"] == "已分析：B-only-material"
+            expect_status(client.get(b_path, headers=a), 404)
