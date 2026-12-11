@@ -18,6 +18,7 @@ from .assets import (
     model_attachments,
     task_inputs,
 )
+from .chief_schema import CHIEF_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -189,7 +190,7 @@ class ProjectStore:
         self.path.chmod(0o600)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(SCHEMA + ASSET_SCHEMA)
+            db.executescript(SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA)
         with self.connection(write=True) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] < 1:
                 # Legacy rows have no trustworthy start/end times. Never replay a prior run
@@ -348,82 +349,105 @@ class ProjectStore:
         version_ids: tuple[str, ...] = (),
         delivery: dict | None = None,
     ) -> dict:
+        with self.connection(write=True) as db:
+            return self._create_message(
+                db,
+                project_id,
+                user_id,
+                body,
+                thread_id,
+                request_id=request_id,
+                version_ids=version_ids,
+                delivery=delivery,
+            )
+
+    def _create_message(
+        self,
+        db: sqlite3.Connection,
+        project_id: str,
+        user_id: str,
+        body: str,
+        thread_id: str | None = None,
+        *,
+        request_id: str | None = None,
+        version_ids: tuple[str, ...] = (),
+        delivery: dict | None = None,
+    ) -> dict:
+        """Insert one message and optional task in the caller's transaction."""
         message_id = uuid4().hex
         now = int(time.time())
-        with self.connection(write=True) as db:
-            self._visible(db, project_id, user_id)
-            if request_id is not None:
-                existing = db.execute(
-                    """SELECT m.id, m.thread_id, m.body, t.id AS task_id
-                         FROM message_requests k JOIN messages m
-                           ON m.project_id = k.project_id AND m.id = k.message_id
-                         LEFT JOIN tasks t ON t.project_id = m.project_id AND t.message_id = m.id
-                        WHERE k.project_id = ? AND k.author_id = ? AND k.request_id = ?""",
-                    (project_id, user_id, request_id),
-                ).fetchone()
-                if existing is not None:
-                    original_thread = (
-                        None if existing["id"] == existing["thread_id"] else existing["thread_id"]
-                    )
-                    attached = tuple(
-                        ref["version_id"]
-                        for ref in task_inputs(db, project_id, existing["task_id"])
-                    )
-                    if (
-                        original_thread != thread_id
-                        or existing["body"] != body
-                        or attached != version_ids
-                        or delivery_spec(db, existing["task_id"]) != delivery
-                    ):
-                        raise RequestConflict
-                    return {k: existing[k] for k in ("id", "thread_id", "task_id")}
-            if thread_id is not None:
-                self._require_thread(db, project_id, thread_id)
-            mention = MENTION.match(body)
-            if mention is None and (version_ids or delivery is not None):
-                raise AssetError("attachments_require_dispatch")
-            root = thread_id or message_id
+        self._visible(db, project_id, user_id)
+        if request_id is not None:
+            existing = db.execute(
+                """SELECT m.id, m.thread_id, m.body, t.id AS task_id
+                     FROM message_requests k JOIN messages m
+                       ON m.project_id = k.project_id AND m.id = k.message_id
+                     LEFT JOIN tasks t ON t.project_id = m.project_id AND t.message_id = m.id
+                    WHERE k.project_id = ? AND k.author_id = ? AND k.request_id = ?""",
+                (project_id, user_id, request_id),
+            ).fetchone()
+            if existing is not None:
+                original_thread = (
+                    None if existing["id"] == existing["thread_id"] else existing["thread_id"]
+                )
+                attached = tuple(
+                    ref["version_id"] for ref in task_inputs(db, project_id, existing["task_id"])
+                )
+                if (
+                    original_thread != thread_id
+                    or existing["body"] != body
+                    or attached != version_ids
+                    or delivery_spec(db, existing["task_id"]) != delivery
+                ):
+                    raise RequestConflict
+                return {k: existing[k] for k in ("id", "thread_id", "task_id")}
+        if thread_id is not None:
+            self._require_thread(db, project_id, thread_id)
+        mention = MENTION.match(body)
+        if mention is None and (version_ids or delivery is not None):
+            raise AssetError("attachments_require_dispatch")
+        root = thread_id or message_id
+        db.execute(
+            """INSERT INTO messages (id, project_id, thread_id, author_id, body, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (message_id, project_id, root, user_id, body, now),
+        )
+        task_id = None
+        if mention is not None:
+            expert_id = mention[1]
+            instruction = body[mention.end() :].strip()
+            if not instruction:
+                raise InstructionRequired
+            if not db.execute(
+                "SELECT 1 FROM enabled_experts WHERE project_id = ? AND expert_id = ?",
+                (project_id, expert_id),
+            ).fetchone():
+                raise ExpertNotEnabled
+            task_id = uuid4().hex
             db.execute(
-                """INSERT INTO messages (id, project_id, thread_id, author_id, body, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (message_id, project_id, root, user_id, body, now),
+                """INSERT INTO tasks (id, project_id, message_id, expert_id, instruction, status)
+                   VALUES (?, ?, ?, ?, ?, 'queued')""",
+                (task_id, project_id, message_id, expert_id, instruction),
             )
-            task_id = None
-            if mention is not None:
-                expert_id = mention[1]
-                instruction = body[mention.end() :].strip()
-                if not instruction:
-                    raise InstructionRequired
-                if not db.execute(
-                    "SELECT 1 FROM enabled_experts WHERE project_id = ? AND expert_id = ?",
-                    (project_id, expert_id),
-                ).fetchone():
-                    raise ExpertNotEnabled
-                task_id = uuid4().hex
-                db.execute(
-                    """INSERT INTO tasks (id, project_id, message_id, expert_id, instruction, status)
-                       VALUES (?, ?, ?, ?, ?, 'queued')""",
-                    (task_id, project_id, message_id, expert_id, instruction),
-                )
-                bind_inputs(db, project_id, task_id, version_ids, delivery)
-                db.execute(
-                    """INSERT OR IGNORE INTO expert_sessions
-                       (id, project_id, thread_id, expert_id, created_at) VALUES (?, ?, ?, ?, ?)""",
-                    (uuid4().hex, project_id, root, expert_id, now),
-                )
-                db.execute(
-                    """INSERT INTO session_tasks (task_id, session_id)
-                       SELECT ?, id FROM expert_sessions
-                        WHERE project_id = ? AND thread_id = ? AND expert_id = ?""",
-                    (task_id, project_id, root, expert_id),
-                )
-                self._new_run(db, task_id, user_id, 1)
-            if request_id is not None:
-                db.execute(
-                    """INSERT INTO message_requests (project_id, author_id, request_id, message_id)
-                       VALUES (?, ?, ?, ?)""",
-                    (project_id, user_id, request_id, message_id),
-                )
+            bind_inputs(db, project_id, task_id, version_ids, delivery)
+            db.execute(
+                """INSERT OR IGNORE INTO expert_sessions
+                   (id, project_id, thread_id, expert_id, created_at) VALUES (?, ?, ?, ?, ?)""",
+                (uuid4().hex, project_id, root, expert_id, now),
+            )
+            db.execute(
+                """INSERT INTO session_tasks (task_id, session_id)
+                   SELECT ?, id FROM expert_sessions
+                    WHERE project_id = ? AND thread_id = ? AND expert_id = ?""",
+                (task_id, project_id, root, expert_id),
+            )
+            self._new_run(db, task_id, user_id, 1)
+        if request_id is not None:
+            db.execute(
+                """INSERT INTO message_requests (project_id, author_id, request_id, message_id)
+                   VALUES (?, ?, ?, ?)""",
+                (project_id, user_id, request_id, message_id),
+            )
         return {"id": message_id, "thread_id": root, "task_id": task_id}
 
     @staticmethod

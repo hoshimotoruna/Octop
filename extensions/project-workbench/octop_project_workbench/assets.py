@@ -122,18 +122,16 @@ def task_inputs(db: sqlite3.Connection, project_id: str, task_id: str | None) ->
     return [dict(row) for row in db.execute(INPUTS, (task_id, project_id))]
 
 
-def bind_inputs(
-    db: sqlite3.Connection,
-    project_id: str,
-    task_id: str,
-    version_ids: tuple[str, ...],
-    delivery: dict | None,
-) -> None:
+def selected_sources(
+    db: sqlite3.Connection, project_id: str, version_ids: tuple[str, ...]
+) -> list[dict]:
     if len(version_ids) > MAX_ATTACHMENTS or len(set(version_ids)) != len(version_ids):
         raise AssetError("invalid_attachments")
-    for position, version_id in enumerate(version_ids):
+    selected = []
+    for version_id in version_ids:
         row = db.execute(
-            """SELECT v.is_text, f.kind, a.review_state, source.id AS source_task_id
+            """SELECT v.id AS version_id, v.version, v.is_text, v.body, f.name, f.kind,
+                      a.review_state, source.id AS source_task_id
                  FROM file_versions v JOIN project_files f ON f.id = v.file_id
                  LEFT JOIN project_artifacts a ON a.version_id = v.id
                  LEFT JOIN task_runs r ON r.id = a.run_id
@@ -149,6 +147,40 @@ def bind_inputs(
             raise AssetError("artifact_not_accepted", 409)
         if not row["is_text"]:
             raise AssetError("attachment_not_text")
+        selected.append(dict(row))
+    return selected
+
+
+def planning_sources(
+    db: sqlite3.Connection, project_id: str, version_ids: tuple[str, ...]
+) -> list[dict]:
+    selected = selected_sources(db, project_id, version_ids)
+    output = []
+    for index, row in enumerate(selected, 1):
+        value = _text(row["name"], row["body"])
+        if value is None:
+            raise AssetError("attachment_not_text")
+        output.append(
+            {
+                "source": index,
+                "name": row["name"],
+                "version": row["version"],
+                "excerpt": value[:CONTEXT_CHARS],
+                "truncated": len(value) > CONTEXT_CHARS,
+            }
+        )
+    return output
+
+
+def bind_inputs(
+    db: sqlite3.Connection,
+    project_id: str,
+    task_id: str,
+    version_ids: tuple[str, ...],
+    delivery: dict | None,
+) -> None:
+    selected_sources(db, project_id, version_ids)
+    for position, version_id in enumerate(version_ids):
         db.execute(
             "INSERT INTO task_inputs (task_id, position, version_id) VALUES (?, ?, ?)",
             (task_id, position, version_id),

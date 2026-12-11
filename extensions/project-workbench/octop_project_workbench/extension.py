@@ -3,16 +3,18 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints
 
 from octop.api.deps import current_user
 
 from .assets import MAX_ATTACHMENTS, MAX_UPLOAD, AssetError, AssetStore
+from .chief import ChiefStore, DraftInput, EditInput, PlanningInput, RevisionInput, suggest
+from .contracts import DeliveryInput, Key
 from .dispatch import catalog_experts, run_queue
 from .store import (
     ExpertNotEnabled,
@@ -39,24 +41,6 @@ class MemberInput(BaseModel):
 
 class ExpertInput(BaseModel):
     expert_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
-
-
-Key = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
-
-
-class DeliveryInput(BaseModel):
-    format: Literal["md", "csv"]
-    headers: list[
-        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-    ] = Field(default_factory=list, max_length=24)
-
-    @model_validator(mode="after")
-    def validate_headers(self):
-        if self.headers and self.format != "csv":
-            raise ValueError("CSV headers require CSV output")
-        if len(set(self.headers)) != len(self.headers):
-            raise ValueError("CSV headers must be unique")
-        return self
 
 
 class ReviewInput(BaseModel):
@@ -105,6 +89,7 @@ class WorkbenchExtension:
     def configure_app(self, app: FastAPI, server) -> None:
         store = self.store_for(server)
         assets = AssetStore(store)
+        plans = ChiefStore(store)
         router = APIRouter(prefix="/api/project-workbench")
 
         @app.get("/workspace", include_in_schema=False)
@@ -126,6 +111,10 @@ class WorkbenchExtension:
         @app.get("/workspace/workbench-sessions.js", include_in_schema=False)
         def session_script():
             return FileResponse(ASSETS / "workbench-sessions.js", media_type="text/javascript")
+
+        @app.get("/workspace/workbench-chief.js", include_in_schema=False)
+        def chief_script():
+            return FileResponse(ASSETS / "workbench-chief.js", media_type="text/javascript")
 
         async def asset_error(_request, exc: AssetError):
             return JSONResponse({"detail": exc.code}, status_code=exc.status)
@@ -315,6 +304,32 @@ class WorkbenchExtension:
         @router.get("/projects/{project_id}/sessions/{session_id}")
         def expert_session(project_id: str, session_id: str, user: User):
             return store.session(project_id, str(user.id), session_id)
+
+        @router.get("/projects/{project_id}/chief/plans")
+        def chief_plans(project_id: str, user: User):
+            return plans.list(project_id, str(user.id))
+
+        @router.get("/projects/{project_id}/chief/plans/{plan_id}")
+        def chief_plan(project_id: str, plan_id: str, user: User):
+            return plans.get(project_id, str(user.id), plan_id)
+
+        @router.post("/projects/{project_id}/chief/plans", status_code=201)
+        def create_plan(project_id: str, body: DraftInput, user: User):
+            return plans.create(project_id, str(user.id), body, set(catalog_experts(server)))
+
+        @router.post("/projects/{project_id}/chief/suggest", status_code=201)
+        async def suggest_plan(project_id: str, body: PlanningInput, user: User):
+            return await suggest(server, plans, project_id, user.id, body)
+
+        @router.put("/projects/{project_id}/chief/plans/{plan_id}")
+        def edit_plan(project_id: str, plan_id: str, body: EditInput, user: User):
+            return plans.edit(project_id, str(user.id), plan_id, body, set(catalog_experts(server)))
+
+        @router.post("/projects/{project_id}/chief/plans/{plan_id}/confirm")
+        def confirm_plan(project_id: str, plan_id: str, body: RevisionInput, user: User):
+            return plans.confirm(
+                project_id, str(user.id), plan_id, body.revision, set(catalog_experts(server))
+            )
 
         app.include_router(router)
 

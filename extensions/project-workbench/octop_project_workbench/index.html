@@ -42,6 +42,7 @@
   </style>
   <script src="./workspace/workbench-assets.js" defer></script>
   <script src="./workspace/workbench-sessions.js" defer></script>
+  <script src="./workspace/workbench-chief.js" defer></script>
   <script src="./workspace/workbench.js" defer></script>
 </head>
 <body>
@@ -104,6 +105,38 @@
           <summary>项目成果</summary>
           <p class="muted">从任务的已完成执行中归档。自动检查通过后，由项目管理员确认。</p>
           <ul id="project-artifacts" aria-label="成果列表"></ul>
+        </details>
+        <details class="panel" id="chief-panel">
+          <summary>Chief 分工</summary>
+          <p class="muted">最多四项任务。只使用已启用的专家；草稿不会自动派单。</p>
+          <form id="chief-new" hidden>
+            <label for="chief-goal">分工目标</label>
+            <textarea id="chief-goal" rows="3" maxlength="1200" required></textarea>
+            <label for="chief-sources">Chief 可用资料（最多 3 个版本）</label>
+            <select id="chief-sources" multiple size="3"></select>
+            <div class="task-actions">
+              <button type="submit">生成分工草稿</button>
+              <button type="button" id="chief-manual">手动新建草稿</button>
+            </div>
+          </form>
+          <button id="chief-refresh" type="button">刷新分工记录</button>
+          <ul id="chief-list" aria-label="分工记录"></ul>
+          <section id="chief-editor" aria-label="Chief 草稿详情" hidden>
+            <h3 id="chief-heading">分工草稿</h3>
+            <p id="chief-description" class="muted"></p>
+            <fieldset id="chief-fields">
+              <label for="chief-edit-goal">草稿目标</label>
+              <textarea id="chief-edit-goal" rows="2" maxlength="1200"></textarea>
+              <p id="chief-editor-sources" class="muted"></p>
+              <div id="chief-assignments"></div>
+              <div id="chief-actions" class="task-actions">
+                <button id="chief-add" type="button">添加分工</button>
+                <button id="chief-save" type="button">保存草稿</button>
+                <button id="chief-confirm" type="button">确认此版本并派单</button>
+              </div>
+            </fieldset>
+            <p id="chief-result"></p>
+          </section>
         </details>
         <section class="panel" aria-label="项目群聊">
           <h3>项目群聊</h3>

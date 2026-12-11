@@ -263,6 +263,7 @@ async function refreshProjectAssets(revision, project, owner) {
   projectArtifacts = artifacts;
   assetOwner = owner;
   drawAssetSelectors();
+  drawChiefSources();
   drawFileList(project);
   drawArtifacts(project);
 }

@@ -77,20 +77,37 @@ def model_fixture() -> Iterator[tuple[int, list[dict]]]:
             messages = body["messages"]
             context = json.loads(messages[-1]["content"])
             calls.append({"system": messages[0]["content"], **context, "tools": body.get("tools")})
-            if context["instruction"] == "parallel-fail":
+            planning = "goal" in context and "experts" in context
+            instruction = context.get("instruction", "")
+            if instruction == "parallel-fail":
                 time.sleep(5)
-            if context["instruction"] in {"simulate failure", "parallel-fail"}:
+            if instruction in {"simulate failure", "parallel-fail"}:
                 self.send_response(400)
                 result = {
                     "error": {"message": "PRIVATE_PROVIDER_ERROR", "type": "invalid_request_error"}
                 }
             else:
-                if context["instruction"] == "answer in A":
+                if instruction == "answer in A":
                     time.sleep(1.2)
-                if context["instruction"] == "hold the worker":
+                if instruction == "hold the worker":
                     time.sleep(5)
                 self.send_response(200)
-                answer = "已分析：" + context["project_brief"]
+                if planning:
+                    answer = json.dumps(
+                        {
+                            "assignments": [
+                                {
+                                    "expert": 99 if context["goal"] == "bad suggestion" else 1,
+                                    "instruction": "整理合成测试资料",
+                                    "sources": [1] if context.get("sources") else [],
+                                    "format": "md",
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    )
+                else:
+                    answer = "已分析：" + context["project_brief"]
                 if (context.get("delivery") or {}).get("format") == "csv":
                     answer = "姓名,状态\n测试样本,完成"
                 result = {
@@ -666,6 +683,28 @@ def test_real_model(tmp_path):
         assert context["attachments"][0]["text"].strip() == previous_result
         assert markers[1] not in json.dumps(calls[-1]["input"])
         cases.append((discussion, continuation["id"], followup["result"]))
+
+        existing_tasks = len(detail(client, a, project_url + "/tasks")["items"])
+        drafted = expect_status(
+            client.post(
+                project_url + "/chief/suggest",
+                headers=a,
+                json={
+                    "goal": "Propose one task only: ask expert 1 to write a short checklist title in Markdown.",
+                    "source_ids": [],
+                },
+            ),
+            201,
+        )
+        assert drafted["status"] == "draft" and drafted["tasks"] == []
+        assert all(step["expert_id"] == EXPERT for step in drafted["assignments"])
+        assert len(detail(client, a, project_url + "/tasks")["items"]) == existing_tasks
+        chief_call = calls[-1]
+        chief_input = json.loads(chief_call["input"]["messages"][-1]["content"])
+        assert chief_call["status"] == 200 and not chief_call["input"].get("tools")
+        assert chief_input["sources"] == [] and all(
+            marker not in str(chief_input) for marker in markers
+        )
 
     with octop_process(home, env, port) as client:
         b = login(client, "wb-member", password)

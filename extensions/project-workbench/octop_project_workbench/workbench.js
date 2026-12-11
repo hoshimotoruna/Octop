@@ -25,6 +25,15 @@ const codes = {
   invalid_attachments: "一次最多选三个不重复的文件版本。",
   attachment_not_text: "此版本可下载，但不能作为 UTF-8 文本资料派给专家。",
   artifact_not_accepted: "成果需要在本项目验收通过后，才能交给下一位专家。",
+  chief_no_experts: "请先为这个项目启用至少一位专家。",
+  chief_expert_not_enabled: "分工中有未启用或不可用的专家。",
+  chief_source_not_selected: "任务资料必须来自本草稿已选定的版本列表，且不能重复。",
+  chief_revision_conflict: "草稿已在其他页面更新。重新打开最新版并核对后再操作。",
+  chief_already_dispatched: "这份计划已经派单，不能再改。",
+  chief_model_unavailable: "Chief 暂时没有可用模型，可以手动创建草稿。",
+  chief_model_timeout: "Chief 的模型响应超时，可以重试或手动创建草稿。",
+  chief_quota: "当前账号的模型额度不足，可以手动创建草稿。",
+  chief_invalid_suggestion: "模型没有返回合规分工，没有创建任务。可以重试或手动创建草稿。",
   attachments_require_dispatch: "选资料或交付格式时，请在消息开头 @专家 派单。",
   run_not_archivable: "只有已完成的执行能归档。",
   already_reviewed: "成果已经复核，不能重复改判。",
@@ -72,6 +81,7 @@ function signedOut() {
   resetTasks();
   resetProjectAssets();
   resetExpertSessions();
+  resetChiefPlanner();
   for (const id of ["projects", "threads", "messages", "members", "enabled", "brief-display"]) {
     el(id).replaceChildren();
   }
@@ -178,6 +188,7 @@ function drawGroup(group) {
   el("brief-display").textContent = group.brief || "暂无共享资料。";
   el("brief").value = group.brief;
   const owner = group.role === "owner";
+  setChiefOwner(owner);
   el("manage").hidden = !owner;
   el("brief-form").hidden = !owner;
   const options = [...labels.entries()].filter(([id]) => !enabled.includes(id));
@@ -403,6 +414,7 @@ async function open(project, thread, save = true) {
     resetTasks();
     resetProjectAssets();
     resetExpertSessions();
+    resetChiefPlanner();
   }
   if (previous.project !== project || previous.thread !== thread) el("reply-form").reset();
   el("group").hidden = true;
@@ -527,4 +539,5 @@ setInterval(async () => {
 }, 2000);
 setupProjectAssets();
 setupExpertSessions();
+setupChiefPlanner();
 start();
