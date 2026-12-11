@@ -102,6 +102,22 @@ CREATE TABLE IF NOT EXISTS task_runs (
 CREATE INDEX IF NOT EXISTS task_runs_status ON task_runs(status);
 CREATE UNIQUE INDEX IF NOT EXISTS task_one_live_run ON task_runs(task_id)
     WHERE status IN ('queued', 'running');
+
+CREATE TABLE IF NOT EXISTS expert_sessions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    thread_id TEXT NOT NULL,
+    expert_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (project_id, thread_id, expert_id),
+    FOREIGN KEY (project_id, thread_id) REFERENCES messages(project_id, id),
+    FOREIGN KEY (project_id, expert_id) REFERENCES enabled_experts(project_id, expert_id)
+);
+CREATE TABLE IF NOT EXISTS session_tasks (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    session_id TEXT NOT NULL REFERENCES expert_sessions(id)
+);
+CREATE INDEX IF NOT EXISTS session_tasks_session ON session_tasks(session_id);
 """
 
 # Keep the legacy task status/result columns in place for a lossless upgrade.
@@ -190,6 +206,23 @@ class ProjectStore:
                            ON m.project_id = t.project_id AND m.id = t.message_id"""
                 )
                 db.execute("PRAGMA user_version = 1")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                db.execute(
+                    """INSERT OR IGNORE INTO expert_sessions
+                       (id, project_id, thread_id, expert_id, created_at)
+                       SELECT lower(hex(randomblob(16))), t.project_id, m.thread_id, t.expert_id,
+                              MIN(m.created_at)
+                         FROM tasks t JOIN messages m ON m.project_id = t.project_id AND m.id = t.message_id
+                        GROUP BY t.project_id, m.thread_id, t.expert_id"""
+                )
+                db.execute(
+                    """INSERT OR IGNORE INTO session_tasks (task_id, session_id)
+                       SELECT t.id, s.id
+                         FROM tasks t JOIN messages m ON m.project_id = t.project_id AND m.id = t.message_id
+                         JOIN expert_sessions s ON s.project_id = t.project_id
+                              AND s.thread_id = m.thread_id AND s.expert_id = t.expert_id"""
+                )
+                db.execute("PRAGMA user_version = 2")
 
     @staticmethod
     def _visible(db: sqlite3.Connection, project_id: str, user_id: str) -> dict:
@@ -373,6 +406,17 @@ class ProjectStore:
                     (task_id, project_id, message_id, expert_id, instruction),
                 )
                 bind_inputs(db, project_id, task_id, version_ids, delivery)
+                db.execute(
+                    """INSERT OR IGNORE INTO expert_sessions
+                       (id, project_id, thread_id, expert_id, created_at) VALUES (?, ?, ?, ?, ?)""",
+                    (uuid4().hex, project_id, root, expert_id, now),
+                )
+                db.execute(
+                    """INSERT INTO session_tasks (task_id, session_id)
+                       SELECT ?, id FROM expert_sessions
+                        WHERE project_id = ? AND thread_id = ? AND expert_id = ?""",
+                    (task_id, project_id, root, expert_id),
+                )
                 self._new_run(db, task_id, user_id, 1)
             if request_id is not None:
                 db.execute(
@@ -466,13 +510,55 @@ class ProjectStore:
             ).fetchall()
             attachments = task_inputs(db, project_id, task_id)
             delivery = delivery_spec(db, task_id)
+            session_id = db.execute(
+                "SELECT session_id FROM session_tasks WHERE task_id = ?", (task_id,)
+            ).fetchone()[0]
         return {
             **task,
+            "session_id": session_id,
             "attachments": attachments,
             "delivery": delivery,
             "can_operate": task["author_id"] == user_id or project["role"] == "owner",
             "runs": [dict(row) for row in runs],
         }
+
+    def sessions(self, project_id: str, user_id: str) -> list[dict]:
+        with self.connection() as db:
+            self._visible(db, project_id, user_id)
+            rows = db.execute(
+                """SELECT s.id, s.thread_id, s.expert_id, m.body AS topic,
+                          COUNT(st.task_id) AS task_count, MAX(t.rowid) AS latest
+                     FROM expert_sessions s
+                     JOIN messages m ON m.project_id = s.project_id AND m.id = s.thread_id
+                     JOIN session_tasks st ON st.session_id = s.id
+                     JOIN tasks t ON t.id = st.task_id AND t.project_id = s.project_id
+                    WHERE s.project_id = ?
+                    GROUP BY s.id ORDER BY latest DESC LIMIT 50""",
+                (project_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def session(self, project_id: str, user_id: str, session_id: str) -> dict:
+        with self.connection() as db:
+            db.execute("BEGIN")
+            self._visible(db, project_id, user_id)
+            row = db.execute(
+                """SELECT s.id, s.thread_id, s.expert_id, m.body AS topic
+                     FROM expert_sessions s JOIN messages m
+                       ON m.project_id = s.project_id AND m.id = s.thread_id
+                    WHERE s.project_id = ? AND s.id = ?""",
+                (project_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise ProjectNotFound
+            entries = db.execute(
+                TASK_VIEW
+                + """ JOIN session_tasks st ON st.task_id = t.id
+                      WHERE t.project_id = ? AND st.session_id = ?
+                      ORDER BY m.rowid DESC LIMIT 30""",
+                (project_id, session_id),
+            ).fetchall()
+        return {**dict(row), "entries": [dict(entry) for entry in reversed(entries)]}
 
     def change_run(
         self, project_id: str, user_id: str, task_id: str, run_id: str, *, retry: bool
@@ -515,10 +601,16 @@ class ProjectStore:
             )
             row = db.execute(
                 """SELECT t.id, t.project_id, t.expert_id, t.message_id, t.instruction,
-                          m.author_id, m.thread_id, r.id AS run_id
+                          m.author_id, m.thread_id, r.id AS run_id, st.session_id
                      FROM task_runs r JOIN tasks t ON t.id = r.task_id
                      JOIN messages m ON m.project_id = t.project_id AND m.id = t.message_id
-                    WHERE r.status = 'queued' ORDER BY r.rowid LIMIT 1"""
+                     JOIN session_tasks st ON st.task_id = t.id
+                    WHERE r.status = 'queued' AND NOT EXISTS (
+                        SELECT 1 FROM session_tasks busy
+                        JOIN task_runs active ON active.task_id = busy.task_id
+                        WHERE busy.session_id = st.session_id AND active.status = 'running'
+                    )
+                    ORDER BY r.rowid LIMIT 1"""
             ).fetchone()
             if row is None:
                 return None
@@ -536,15 +628,23 @@ class ProjectStore:
                 "SELECT body FROM project_briefs WHERE project_id = ?", (project_id,)
             ).fetchone()
             preceding = db.execute(
-                """SELECT m.body, t.expert_id, r.result
-                     FROM messages m LEFT JOIN tasks t
-                       ON t.project_id = m.project_id AND t.message_id = m.id"""
-                + LATEST_RUN
-                + """ WHERE m.project_id = ? AND m.thread_id = ? AND m.rowid < (
+                """SELECT m.body FROM messages m
+                    WHERE m.project_id = ? AND m.thread_id = ? AND m.rowid < (
                         SELECT rowid FROM messages WHERE project_id = ? AND id = ?
                     )
-                    ORDER BY m.rowid DESC LIMIT 12""",
+                    ORDER BY m.rowid DESC LIMIT 8""",
                 (project_id, thread_id, project_id, task["message_id"]),
+            ).fetchall()
+            history = db.execute(
+                TASK_VIEW
+                + """ JOIN session_tasks st ON st.task_id = t.id
+                      WHERE t.project_id = ? AND m.thread_id = ?
+                        AND st.session_id = (SELECT session_id FROM session_tasks WHERE task_id = ?)
+                        AND r.status = 'succeeded' AND m.rowid < (
+                            SELECT rowid FROM messages WHERE project_id = ? AND id = ?
+                        )
+                      ORDER BY m.rowid DESC LIMIT 4""",
+                (project_id, thread_id, task["id"], project_id, task["message_id"]),
             ).fetchall()
             attachments = model_attachments(db, project_id, task["id"])
             delivery = delivery_spec(db, task["id"])
@@ -552,17 +652,17 @@ class ProjectStore:
             **({"attachments": attachments} if attachments else {}),
             **({"delivery": delivery} if delivery else {}),
             "project_brief": brief["body"] if brief else "",
-            "thread": [
+            "thread": [{"message": row["body"][:900]} for row in reversed(preceding)],
+            **(
                 {
-                    "message": row["body"][:1500],
-                    **(
-                        {"expert": row["expert_id"], "answer": row["result"][:1500]}
-                        if row["result"]
-                        else {}
-                    ),
+                    "expert_session": [
+                        {"instruction": row["instruction"][:600], "answer": row["result"][:1000]}
+                        for row in reversed(history)
+                    ]
                 }
-                for row in reversed(preceding)
-            ],
+                if history
+                else {}
+            ),
             "instruction": task["instruction"],
         }
 

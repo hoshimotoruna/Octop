@@ -57,10 +57,19 @@ CREATE TABLE IF NOT EXISTS project_artifacts (
 """
 
 INPUTS = """
-    SELECT v.id AS version_id, f.name, v.version, v.size
+    SELECT v.id AS version_id, f.name, v.version, v.size, f.kind,
+           a.id AS artifact_id, source.id AS source_task_id, r.id AS source_run_id,
+           source_message.thread_id AS source_thread_id
       FROM task_inputs i JOIN file_versions v ON v.id = i.version_id
       JOIN project_files f ON f.id = v.file_id
-     WHERE i.task_id = ? AND f.project_id = ? AND f.kind = 'input'
+      LEFT JOIN project_artifacts a ON a.version_id = v.id
+      LEFT JOIN task_runs r ON r.id = a.run_id
+      LEFT JOIN tasks source ON source.id = r.task_id AND source.project_id = f.project_id
+      LEFT JOIN messages source_message ON source_message.project_id = source.project_id
+                                       AND source_message.id = source.message_id
+     WHERE i.task_id = ? AND f.project_id = ? AND (
+        f.kind = 'input' OR (a.review_state = 'accepted' AND source.id IS NOT NULL)
+     )
      ORDER BY i.position
 """
 
@@ -124,12 +133,20 @@ def bind_inputs(
         raise AssetError("invalid_attachments")
     for position, version_id in enumerate(version_ids):
         row = db.execute(
-            """SELECT v.is_text FROM file_versions v JOIN project_files f ON f.id = v.file_id
-                WHERE f.project_id = ? AND v.id = ? AND f.kind = 'input'""",
+            """SELECT v.is_text, f.kind, a.review_state, source.id AS source_task_id
+                 FROM file_versions v JOIN project_files f ON f.id = v.file_id
+                 LEFT JOIN project_artifacts a ON a.version_id = v.id
+                 LEFT JOIN task_runs r ON r.id = a.run_id
+                 LEFT JOIN tasks source ON source.id = r.task_id AND source.project_id = f.project_id
+                WHERE f.project_id = ? AND v.id = ?""",
             (project_id, version_id),
         ).fetchone()
         if row is None:
             raise AssetError("not_found", 404)
+        if row["kind"] == "output" and (
+            row["review_state"] != "accepted" or row["source_task_id"] is None
+        ):
+            raise AssetError("artifact_not_accepted", 409)
         if not row["is_text"]:
             raise AssetError("attachment_not_text")
         db.execute(
@@ -158,6 +175,7 @@ def model_attachments(db: sqlite3.Connection, project_id: str, task_id: str) -> 
                 "version": ref["version"],
                 "text": value[:CONTEXT_CHARS],
                 "truncated": len(value) > CONTEXT_CHARS,
+                **({"source": "accepted_project_artifact"} if ref["kind"] == "output" else {}),
             }
         )
     return payload

@@ -77,7 +77,9 @@ def model_fixture() -> Iterator[tuple[int, list[dict]]]:
             messages = body["messages"]
             context = json.loads(messages[-1]["content"])
             calls.append({"system": messages[0]["content"], **context, "tools": body.get("tools")})
-            if context["instruction"] == "simulate failure":
+            if context["instruction"] == "parallel-fail":
+                time.sleep(5)
+            if context["instruction"] in {"simulate failure", "parallel-fail"}:
                 self.send_response(400)
                 result = {
                     "error": {"message": "PRIVATE_PROVIDER_ERROR", "type": "invalid_request_error"}
@@ -623,6 +625,47 @@ def test_real_model(tmp_path):
             if owner is b:
                 expect_status(client.get(discussion, headers=a), 404)
         assert len(calls) == 2
+        assert "expert_session" not in json.loads(calls[1]["input"]["messages"][-1]["content"])
+        discussion, previous_message, previous_result = cases[0]
+        project_url = discussion.split("/threads/")[0]
+        first_run = detail(client, b, discussion)[-1]
+        artifact = expect_status(
+            client.post(
+                project_url + "/tasks/" + first_run["task_id"] + "/artifacts",
+                headers=b,
+                json={"run_id": first_run["run_id"]},
+            ),
+            201,
+        )
+        assert artifact["message_id"] == previous_message
+        expect_status(
+            client.post(
+                project_url + "/artifacts/" + artifact["id"] + "/review",
+                headers=a,
+                json={"accept": True},
+            ),
+            200,
+        )
+        continuation = expect_status(
+            client.post(
+                discussion,
+                headers=b,
+                json={
+                    "body": f"@{EXPERT} Review the attached approved output. Return one short sentence.",
+                    "version_ids": [artifact["version_id"]],
+                },
+            ),
+            201,
+        )
+        followup = wait_for(lambda: task_status(client, b, discussion, "succeeded"), timeout=85)
+        assert followup["task_id"] == continuation["task_id"]
+        assert len(calls) == 3
+        context = json.loads(calls[-1]["input"]["messages"][-1]["content"])
+        assert context["expert_session"][-1]["answer"] == previous_result
+        assert context["attachments"][0]["source"] == "accepted_project_artifact"
+        assert context["attachments"][0]["text"].strip() == previous_result
+        assert markers[1] not in json.dumps(calls[-1]["input"])
+        cases.append((discussion, continuation["id"], followup["result"]))
 
     with octop_process(home, env, port) as client:
         b = login(client, "wb-member", password)

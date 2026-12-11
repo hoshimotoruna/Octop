@@ -24,6 +24,7 @@ const codes = {
   storage_limit: "项目文件或成果已达到存储上限。",
   invalid_attachments: "一次最多选三个不重复的文件版本。",
   attachment_not_text: "此版本可下载，但不能作为 UTF-8 文本资料派给专家。",
+  artifact_not_accepted: "成果需要在本项目验收通过后，才能交给下一位专家。",
   attachments_require_dispatch: "选资料或交付格式时，请在消息开头 @专家 派单。",
   run_not_archivable: "只有已完成的执行能归档。",
   already_reviewed: "成果已经复核，不能重复改判。",
@@ -70,6 +71,7 @@ function signedOut() {
   pendingSends.clear();
   resetTasks();
   resetProjectAssets();
+  resetExpertSessions();
   for (const id of ["projects", "threads", "messages", "members", "enabled", "brief-display"]) {
     el(id).replaceChildren();
   }
@@ -269,6 +271,9 @@ function drawTaskDetail(task, project) {
   const title = create("p", task.instruction, "body");
   const original = create("a", "回到原讨论串");
   original.href = href(project, task.thread_id);
+  const sessionLink = create("button", "查看专家会话");
+  sessionLink.type = "button";
+  sessionLink.addEventListener("click", () => showExpertSession(task.session_id));
   const controls = create("div", undefined, "task-actions");
   if (task.can_operate && ["failed", "interrupted", "queued"].includes(task.status)) {
     const retry = task.status !== "queued";
@@ -292,7 +297,7 @@ function drawTaskDetail(task, project) {
     if (run.status === "succeeded") item.append(artifactAction(project, task, run));
     runs.append(item);
   }
-  el("task-content").replaceChildren(summary, owner, title, original, taskAssetSummary(task, project), controls, runs);
+  el("task-content").replaceChildren(summary, owner, title, original, sessionLink, taskAssetSummary(task, project), controls, runs);
   el("task-detail").hidden = false;
 }
 async function refreshTaskDetail(revision, project, id) {
@@ -397,6 +402,7 @@ async function open(project, thread, save = true) {
     el("new-thread").reset();
     resetTasks();
     resetProjectAssets();
+    resetExpertSessions();
   }
   if (previous.project !== project || previous.thread !== thread) el("reply-form").reset();
   el("group").hidden = true;
@@ -520,4 +526,5 @@ setInterval(async () => {
   }
 }, 2000);
 setupProjectAssets();
+setupExpertSessions();
 start();

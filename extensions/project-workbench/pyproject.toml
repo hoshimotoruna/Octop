@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "octop-project-workbench"
-version = "0.4.0"
+version = "0.5.0"
 requires-python = ">=3.12"
 dependencies = ["octop==1.0.3b12"]
 

@@ -123,6 +123,10 @@ class WorkbenchExtension:
         def asset_script():
             return FileResponse(ASSETS / "workbench-assets.js", media_type="text/javascript")
 
+        @app.get("/workspace/workbench-sessions.js", include_in_schema=False)
+        def session_script():
+            return FileResponse(ASSETS / "workbench-sessions.js", media_type="text/javascript")
+
         async def asset_error(_request, exc: AssetError):
             return JSONResponse({"detail": exc.code}, status_code=exc.status)
 
@@ -303,6 +307,14 @@ class WorkbenchExtension:
         @router.post("/projects/{project_id}/artifacts/{artifact_id}/review")
         def review_artifact(project_id: str, artifact_id: str, body: ReviewInput, user: User):
             return assets.review(project_id, str(user.id), artifact_id, body.accept, body.note)
+
+        @router.get("/projects/{project_id}/sessions")
+        def expert_sessions(project_id: str, user: User):
+            return store.sessions(project_id, str(user.id))
+
+        @router.get("/projects/{project_id}/sessions/{session_id}")
+        def expert_session(project_id: str, session_id: str, user: User):
+            return store.session(project_id, str(user.id), session_id)
 
         app.include_router(router)
 

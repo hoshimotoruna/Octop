@@ -7,13 +7,13 @@ let assetEpoch = 0;
 function fieldsForDispatch(containerId) {
   const details = create("details");
   const summary = create("summary", "资料和交付格式（仅派单）");
-  const label = create("label", "派单资料（最多 3 个文本版本）");
+  const label = create("label", "派单资料（最多 3 个版本）");
   const list = create("select");
   list.name = "version_ids";
   list.multiple = true;
   list.size = 3;
   label.append(list);
-  const description = create("p", "只发送选中的版本，每个版本最多读取 3,500 字符。", "muted");
+  const description = create("p", "可选文本或已验收成果，每个版本最多发送 3,500 字符。", "muted");
   const deliveryLabel = create("label", "成果格式");
   const delivery = create("select");
   delivery.name = "delivery_format";
@@ -63,9 +63,13 @@ function drawAssetSelectors() {
   for (const form of [el("new-thread"), el("reply-form")]) {
     const list = form.elements.version_ids;
     const selected = new Set(Array.from(list.selectedOptions, (option) => option.value));
-    list.replaceChildren(...projectFiles.flatMap((file) => file.versions
-      .filter((version) => version.is_text)
-      .map((version) => new Option(file.name + " · v" + version.version, version.id, false, selected.has(version.id)))));
+    list.replaceChildren(
+      ...projectFiles.flatMap((file) => file.versions
+        .filter((version) => version.is_text)
+        .map((version) => new Option(file.name + " · v" + version.version, version.id, false, selected.has(version.id)))),
+      ...projectArtifacts.filter((artifact) => artifact.review_state === "accepted").map((artifact) =>
+        new Option("已验收成果 · " + artifact.name, artifact.version_id, false, selected.has(artifact.version_id)))
+    );
   }
   const selector = el("upload-revision");
   const previousFile = selector.value;
@@ -160,6 +164,12 @@ function drawArtifacts(project) {
     li.append(label, create("br"), downloadButton(project, artifact.version_id, "下载成果"),
       source, origin, checks);
     if (artifact.review_note) li.append(create("p", artifact.review_note, "body"));
+    if (artifact.review_state === "accepted") {
+      const handoff = create("button", "用于新派单");
+      handoff.type = "button";
+      handoff.addEventListener("click", () => pickArtifact(artifact));
+      li.append(handoff);
+    }
     if (artifact.review_state === "pending" && assetOwner) {
       const controls = create("div", undefined, "task-actions");
       const label = create("label", "验收备注（可选）");
@@ -181,11 +191,33 @@ function drawArtifacts(project) {
   el("project-artifacts").replaceChildren(...(items.length ? items : [create("li", "还没有归档成果。")]));
 }
 
+function pickArtifact(artifact) {
+  const list = el("new-thread").elements.version_ids;
+  const option = Array.from(list.options).find((item) => item.value === artifact.version_id);
+  if (!option) return;
+  if (!option.selected && list.selectedOptions.length >= 3) {
+    status.textContent = codes.invalid_attachments;
+    return;
+  }
+  option.selected = true;
+  el("new-asset-options").querySelector("details").open = true;
+  el("new-message").focus();
+  status.textContent = "已选中成果。请指定接力专家，再发送派单。";
+}
+
 function taskAssetSummary(task, project) {
   const panel = create("div");
   if (task.attachments?.length) {
     panel.append(create("p", "已指定的资料版本：", "muted"));
-    for (const file of task.attachments) panel.append(downloadButton(project, file.version_id, file.name + " · v" + file.version));
+    for (const file of task.attachments) {
+      const label = (file.kind === "output" ? "接力成果 · " : "") + file.name + " · v" + file.version;
+      panel.append(downloadButton(project, file.version_id, label));
+      if (file.source_thread_id) {
+        const source = create("a", "来源讨论");
+        source.href = href(project, file.source_thread_id);
+        panel.append(source);
+      }
+    }
   }
   if (task.delivery?.format === "csv") {
     const headers = task.delivery.headers;

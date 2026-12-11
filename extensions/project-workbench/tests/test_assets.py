@@ -203,6 +203,19 @@ def browser_assets(client, password, project, first, file_id):
             page.get_by_role("button", name="确认通过").last.click()
             expect(page.get_by_role("status")).to_contain_text("成果已验收")
             assert "browser-newer-only" not in page.locator("#messages").inner_text()
+            page.get_by_role("button", name="查看专家会话").click()
+            expect(page.get_by_role("region", name="专家会话详情")).to_contain_text(
+                "browser archive"
+            )
+            page.get_by_role("button", name="在原讨论继续派单").click()
+            expect(page.get_by_label("回复", exact=True)).to_have_value(f"@{EXPERT} ")
+            page.get_by_role("button", name="用于新派单").first.click()
+            expect(fields.get_by_label("派单资料", exact=False)).to_be_visible()
+            page.get_by_label("新讨论").fill(f"@{EXPERT} browser handoff")
+            page.get_by_role("button", name="发送消息").click()
+            expect(page.locator("#messages")).to_contain_text("已分析", timeout=15_000)
+            page.get_by_role("button", name="查看任务", exact=False).click()
+            expect(page.get_by_role("link", name="来源讨论")).to_be_visible()
 
 
 def test_octop_assets_live(tmp_path):
@@ -325,7 +338,8 @@ def test_octop_assets_live(tmp_path):
 
         if os.environ.get("WORKBENCH_BROWSER") == "1":
             browser_assets(client, password, project, first["id"], first["file_id"])
-            assert calls[-1]["attachments"][0]["text"] == "A-first-only"
+            assert calls[-1]["attachments"][0]["source"] == "accepted_project_artifact"
+            assert "测试样本" in calls[-1]["attachments"][0]["text"]
 
     with octop_process(home, env, port) as client:
         b = login(client, "wb-member", password)

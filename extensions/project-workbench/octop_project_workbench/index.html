@@ -41,6 +41,7 @@
     @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
   </style>
   <script src="./workspace/workbench-assets.js" defer></script>
+  <script src="./workspace/workbench-sessions.js" defer></script>
   <script src="./workspace/workbench.js" defer></script>
 </head>
 <body>
@@ -126,6 +127,13 @@
             <button type="submit">发送回复</button>
           </form>
         </section>
+        <details class="panel" id="expert-sessions">
+          <summary>专家会话</summary>
+          <p class="muted">按项目、讨论串和专家区分。展示最近 50 个会话。</p>
+          <button id="sessions-refresh" type="button">刷新会话</button>
+          <ul id="session-list" aria-label="专家会话列表"></ul>
+          <section id="session-detail" hidden aria-label="专家会话详情"></section>
+        </details>
         <section class="panel" id="tasks-panel" aria-labelledby="tasks-title">
           <h3 id="tasks-title">项目任务</h3>
           <p id="tasks-empty" class="muted" hidden>暂无派单。</p>
