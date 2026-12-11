@@ -3,32 +3,105 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
   <title>Octop 项目工作台</title>
   <style>
-    body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #192720; background: #f4f7f5; }
-    main { max-width: 640px; margin: 3rem auto; padding: 1.5rem; }
+    :root { color-scheme: light; font: 16px/1.6 system-ui, sans-serif; color: #192720; background: #f4f7f5; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+    main { max-width: 1070px; margin: 2rem auto; padding: 1rem; }
     a { color: #245340; }
-    form, li { padding: 1rem; background: white; border: 1px solid #dce5df; border-radius: .5rem; }
-    label { display: block; margin-bottom: .5rem; }
-    input, button { font: inherit; padding: .5rem .75rem; margin-bottom: .25rem; border-radius: .35rem; }
-    input { max-width: 90%; border: 1px solid #7a8c81; }
-    button { background: #245340; color: white; border: 1px solid transparent; cursor: pointer; }
+    h1, h2, h3 { line-height: 1.25; }
+    h2 { overflow-wrap: anywhere; }
+    h3 { margin: .65rem 0; }
+    .layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2.5fr); gap: 1.15rem; align-items: start; }
+    .panel, .message { background: white; border: 1px solid #dce5df; border-radius: .6rem; padding: 1rem; }
+    .panel { margin-bottom: .8rem; }
+    label { display: block; margin: .35rem 0; font-weight: 550; }
+    input, button, select, textarea { box-sizing: border-box; font: inherit; padding: .45rem .6rem; border-radius: .32rem; }
+    input, textarea, select { max-width: 100%; border: 1px solid #7a8c81; }
+    input, textarea { width: 100%; }
+    textarea { resize: vertical; }
+    button { background: #245340; color: white; border: 1px solid transparent; cursor: pointer; margin: .35rem .2rem .2rem 0; }
+    button:disabled { opacity: .6; cursor: wait; }
     ul { padding: 0; list-style: none; }
-    li { margin-bottom: .5rem; overflow-wrap: anywhere; }
+    li { overflow-wrap: anywhere; }
+    .list-link { display: block; padding: .45rem .3rem; text-decoration: none; border-bottom: 1px solid #e3ebe5; }
+    .list-link[aria-current] { font-weight: 700; background: #e7f2eb; }
+    .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .muted, time { color: #4e6056; font-size: .91rem; }
+    .message { margin: .55rem 0; }
+    .task { background: #edf6f0; padding: .65rem; border-left: .24rem solid #357556; }
+    #status { min-height: 1.6em; }
+    @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
   </style>
   <script src="./workspace/workbench.js" defer></script>
 </head>
 <body>
   <main>
     <a href="./">返回 Octop</a>
+    <span id="login-link" hidden> · <a href="./login">登录 Octop 后返回工作台</a></span>
     <h1>项目工作台</h1>
-    <form hidden>
-      <label for="project-name">项目名称</label>
-      <input id="project-name" name="name" maxlength="120" required>
-      <button type="submit">创建项目</button>
-    </form>
     <p role="status" id="status"></p>
-    <ul aria-label="项目列表"></ul>
+    <div class="layout" id="layout" hidden>
+      <aside class="panel">
+        <form id="create-project">
+          <label for="project-name">项目名称</label>
+          <input id="project-name" name="name" maxlength="120" required>
+          <button type="submit">创建项目</button>
+        </form>
+        <ul id="projects" aria-label="项目列表"></ul>
+      </aside>
+      <section id="group" hidden aria-labelledby="group-title">
+        <div class="panel">
+          <h2 id="group-title"></h2>
+          <p id="members"></p>
+          <p id="enabled"></p>
+          <details>
+            <summary>项目共享资料</summary>
+            <p id="brief-display" class="body"></p>
+            <form id="brief-form" hidden>
+              <label for="brief">项目资料（可供本项目专家参考）</label>
+              <textarea id="brief" name="body" maxlength="8000" rows="3"></textarea>
+              <button type="submit">保存资料</button>
+            </form>
+          </details>
+          <details id="manage" hidden>
+            <summary>项目管理</summary>
+            <form id="members-form">
+              <label for="username">已有 Octop 用户名</label>
+              <input id="username" name="username" maxlength="64" autocomplete="off" required>
+              <button type="submit">添加成员</button>
+            </form>
+            <form id="experts-form">
+              <label for="catalog">Octop 专家</label>
+              <select id="catalog" name="expert_id" required></select>
+              <button type="submit">启用专家</button>
+            </form>
+          </details>
+        </div>
+        <section class="panel" aria-label="项目群聊">
+          <h3>项目群聊</h3>
+          <form id="new-thread">
+            <label for="new-message">新讨论</label>
+            <textarea id="new-message" name="body" maxlength="4000" rows="2" required></textarea>
+            <div id="new-mentions"></div>
+            <button type="submit">发送消息</button>
+          </form>
+          <ul id="threads" aria-label="讨论列表"></ul>
+        </section>
+        <section class="panel" id="discussion" hidden aria-labelledby="discussion-title">
+          <h3 id="discussion-title">讨论串</h3>
+          <ul id="messages" aria-label="讨论消息"></ul>
+          <form id="reply-form">
+            <label for="reply">回复</label>
+            <textarea id="reply" name="body" maxlength="4000" rows="2" required></textarea>
+            <div id="reply-mentions"></div>
+            <button type="submit">发送回复</button>
+          </form>
+        </section>
+      </section>
+    </div>
   </main>
 </body>
 </html>
