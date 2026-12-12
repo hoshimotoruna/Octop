@@ -28,6 +28,7 @@ import ProjectPlans from "./ProjectPlans";
 import ProjectGoals from "./ProjectGoals";
 
 const base = "/project-workbench/projects";
+const maxRosterBatch = 32;
 type Localize = (zh: string, en: string) => string;
 type Project = { id: string; name: string; role: "owner" | "member" };
 type Group = Project & {
@@ -141,18 +142,18 @@ function errorMessage(error: unknown, local: Localize, fallback?: string) {
       );
     if (error.message === "expert_not_found")
       return local(
-        "这个专家已不在专家目录中。",
-        "This expert is no longer in the catalog.",
+        "选择的智能体中有不再可用的，请刷新后重选。",
+        "At least one selected agent is no longer in the catalog. Refresh and try again.",
       );
     if (error.message === "expert_not_enabled")
       return local(
-        "请先在本群启用该专家。",
-        "Enable this expert in this group first.",
+        "请先在本群启用该智能体。",
+        "Add this agent to the group first.",
       );
     if (error.message === "instruction_required")
       return local(
-        "请在专家名称后写下任务。",
-        "Add a task after the expert's name.",
+        "请在智能体名称后写下任务。",
+        "Add a task after the agent's name.",
       );
     if (error.status === 403 || error.status === 404)
       return (
@@ -477,7 +478,7 @@ function Conversation({
               description={
                 missingExpert
                   ? local(
-                      "先选一位已启用专家再发送，或移除已选资料。",
+                      "先选一位已启用智能体再发送，或移除已选资料。",
                       "Select an enabled expert before sending, or remove the sources.",
                     )
                   : local(
@@ -502,8 +503,8 @@ function Conversation({
             rows={3}
             maxLength={4000}
             placeholder={local(
-              "写消息，或 @专家派单",
-              "Write a message or @ an expert",
+              "写消息，或 @智能体派单",
+              "Write a message or @ an agent",
             )}
           />
           {dispatch && (
@@ -572,8 +573,8 @@ function Conversation({
           <div className={styles.composerActions}>
             {enabled.length > 0 && (
               <Select<string | null>
-                aria-label={local("@专家", "@ an expert")}
-                placeholder={local("@专家", "@ an expert")}
+                aria-label={local("@智能体", "@ an agent")}
+                placeholder={local("@智能体", "@ an agent")}
                 options={enabled.map((id) => ({
                   value: id,
                   label: labels[id] ?? id,
@@ -624,7 +625,7 @@ function GroupSettings({
   reload: () => void;
 }) {
   const [username, setUsername] = useState("");
-  const [expert, setExpert] = useState<string>();
+  const [selectedExperts, setSelectedExperts] = useState<string[]>([]);
   const [error, setError] = useState<unknown>();
   const [working, setWorking] = useState<"members" | "experts">();
   const pending = useRef(false);
@@ -639,10 +640,11 @@ function GroupSettings({
     setWorking(section);
     setError(undefined);
     try {
-      await write(projectPath(group.id) + "/" + section, "PUT", data, signal);
+      const endpoint = section === "experts" ? "/experts/batch" : "/members";
+      await write(projectPath(group.id) + endpoint, "PUT", data, signal);
       if (signal.aborted) return;
       if (section === "members") setUsername("");
-      else setExpert(undefined);
+      else setSelectedExperts([]);
       reload();
     } catch (failure) {
       if (!signal.aborted) setError(failure);
@@ -654,7 +656,7 @@ function GroupSettings({
   return (
     <Card
       size="small"
-      title={local("成员与专家", "Members and experts")}
+      title={local("成员与智能体", "Members and agents")}
       className={styles.settings}
     >
       <Space size={[4, 4]} wrap aria-label={local("群聊成员", "Group members")}>
@@ -668,7 +670,7 @@ function GroupSettings({
       <Space
         size={[4, 4]}
         wrap
-        aria-label={local("已启用专家", "Enabled experts")}
+        aria-label={local("已启用智能体", "Enabled agents")}
       >
         {group.expert_ids.map((id) => (
           <Tag color="blue" key={id}>
@@ -709,11 +711,19 @@ function GroupSettings({
             <Select
               showSearch
               optionFilterProp="label"
-              value={expert}
-              onChange={setExpert}
+              mode="multiple"
+              maxCount={maxRosterBatch}
+              value={selectedExperts}
+              onChange={setSelectedExperts}
               disabled={Boolean(working)}
-              aria-label={local("选择专家", "Select expert")}
-              placeholder={local("选择专家", "Select expert")}
+              aria-label={local(
+                "为群聊选择智能体",
+                "Select agents for this group",
+              )}
+              placeholder={local(
+                "搜索并选择多个智能体",
+                "Search and select agents",
+              )}
               options={experts
                 .filter((item) => !group.expert_ids.includes(item.id))
                 .map((item) => ({
@@ -722,13 +732,14 @@ function GroupSettings({
                 }))}
             />
             <Button
-              disabled={!expert || working === "members"}
+              disabled={!selectedExperts.length || working === "members"}
               loading={working === "experts"}
               onClick={() => {
-                if (expert) void update("experts", { expert_id: expert });
+                if (selectedExperts.length)
+                  void update("experts", { expert_ids: selectedExperts });
               }}
             >
-              {local("启用专家", "Enable expert")}
+              {local("添加智能体", "Add agents")}
             </Button>
           </div>
         </>
@@ -976,10 +987,12 @@ export default function ProjectGroups() {
       : "discussion";
   const creating = search.get("new") === "1";
   const [name, setName] = useState("");
+  const [initialExperts, setInitialExperts] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
   const [version, setVersion] = useState(0);
   const groups = useRead<Project[]>(base, version);
+  const catalog = useRead<Expert[]>(creating ? "/experts" : null);
   const pending = useRef(false);
   const action = useAction();
   const project = explicit;
@@ -991,6 +1004,7 @@ export default function ProjectGroups() {
   };
   const openCreate = () => {
     setName("");
+    setInitialExperts([]);
     setError(undefined);
     setSearch((prev) => {
       const next = new URLSearchParams(prev);
@@ -1001,6 +1015,7 @@ export default function ProjectGroups() {
   const cancelCreate = () => {
     if (pending.current) return;
     setName("");
+    setInitialExperts([]);
     setError(undefined);
     setSearch((prev) => {
       const next = new URLSearchParams(prev);
@@ -1018,11 +1033,12 @@ export default function ProjectGroups() {
       const created = await write<Project>(
         base,
         "POST",
-        { name: name.trim() },
+        { name: name.trim(), expert_ids: initialExperts },
         signal,
       );
       if (signal.aborted) return;
       setName("");
+      setInitialExperts([]);
       setVersion((value) => value + 1);
       select(created.id);
     } catch (failure) {
@@ -1145,6 +1161,40 @@ export default function ProjectGroups() {
                 onChange={(event) => setName(event.target.value)}
                 maxLength={120}
               />
+            </Form.Item>
+            <Form.Item
+              label={local("群聊智能体（可选）", "Group agents (optional)")}
+            >
+              <Select
+                mode="multiple"
+                showSearch
+                optionFilterProp="label"
+                maxCount={maxRosterBatch}
+                aria-label={local(
+                  "为新群选择智能体",
+                  "Select agents for the new group",
+                )}
+                placeholder={local(
+                  "搜索并选择多个智能体",
+                  "Search and select agents",
+                )}
+                loading={!catalog.data && !catalog.error}
+                disabled={submitting || !catalog.data}
+                value={initialExperts}
+                onChange={setInitialExperts}
+                options={catalog.data?.map((item) => ({
+                  value: item.id,
+                  label: expertName(item, locale),
+                }))}
+              />
+              {Boolean(catalog.error) && (
+                <Typography.Text type="secondary">
+                  {local(
+                    "暂时无法读取智能体目录。可以先建群，稍后再添加。",
+                    "The agent catalog is unavailable. You can add agents after creating the group.",
+                  )}
+                </Typography.Text>
+              )}
             </Form.Item>
             {Boolean(error || groups.error) && (
               <Alert

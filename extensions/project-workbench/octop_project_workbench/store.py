@@ -265,13 +265,14 @@ class ProjectStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def create(self, owner_id: str, name: str) -> dict:
+    def create(self, owner_id: str, name: str, expert_ids: tuple[str, ...] = ()) -> dict:
         project_id = uuid4().hex
         with self.connection(write=True) as db:
             db.execute(
                 "INSERT INTO projects (id, owner_id, name) VALUES (?, ?, ?)",
                 (project_id, owner_id, name),
             )
+            self._insert_experts(db, project_id, expert_ids)
         return {"id": project_id, "name": name, "role": "owner"}
 
     def group(self, project_id: str, user_id: str) -> dict:
@@ -318,13 +319,23 @@ class ProjectStore:
                 (project_id, body),
             )
 
-    def enable_expert(self, project_id: str, user_id: str, expert_id: str) -> None:
-        with self.connection(write=True) as db:
-            self._owner(db, project_id, user_id)
+    @staticmethod
+    def _insert_experts(
+        db: sqlite3.Connection, project_id: str, expert_ids: tuple[str, ...]
+    ) -> None:
+        for expert_id in expert_ids:
             db.execute(
                 "INSERT INTO enabled_experts (project_id, expert_id) VALUES (?, ?) ON CONFLICT (project_id, expert_id) DO NOTHING",
                 (project_id, expert_id),
             )
+
+    def enable_experts(self, project_id: str, user_id: str, expert_ids: tuple[str, ...]) -> None:
+        with self.connection(write=True) as db:
+            self._owner(db, project_id, user_id)
+            self._insert_experts(db, project_id, expert_ids)
+
+    def enable_expert(self, project_id: str, user_id: str, expert_id: str) -> None:
+        self.enable_experts(project_id, user_id, (expert_id,))
 
     @staticmethod
     def _new_run(

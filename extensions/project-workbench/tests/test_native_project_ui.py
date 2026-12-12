@@ -117,24 +117,44 @@ def test_native_project_sidebar_and_chief(tmp_path):
             owner.locator('[data-nav-key="project-groups"]').get_by_role(
                 "button", name="新建群聊"
             ).click()
+            catalog = expect_status(client.get("/api/experts", headers=owner_api), 200)
+            names = {item["id"]: item["label"]["zh"] for item in catalog}
             owner.get_by_role("textbox", name="群聊名称").fill("原生试用群")
+
+            def add_to_picker(picker, expert_ids):
+                selector = owner.get_by_role("combobox", name=picker, exact=True)
+                for expert_id in expert_ids:
+                    if selector.get_attribute("aria-expanded") != "true":
+                        selector.locator(
+                            "xpath=ancestor::div[contains(@class, 'octop-select-selector')]"
+                        ).click()
+                    owner.locator(
+                        ".octop-select-dropdown:visible .octop-select-item-option-content"
+                    ).get_by_text(names[expert_id], exact=True).click()
+                selector.press("Escape")
+
+            add_to_picker("为新群选择智能体", ("ops-engineer", "tencent-cvm-ops"))
             owner.get_by_role("button", name="创建群聊", exact=True).click()
             expect(owner.get_by_role("heading", name="原生试用群")).to_be_visible()
+            roster = owner.locator('[aria-label="已启用智能体"]')
+            for expert_id in ("ops-engineer", "tencent-cvm-ops"):
+                expect(roster).to_contain_text(names[expert_id])
             owner.get_by_role("textbox", name="Octop 用户名").fill("wb-member")
             owner.get_by_role("button", name="添加成员", exact=True).click()
             expect(owner.get_by_text("wb-member", exact=True)).to_be_visible()
-            catalog = expect_status(client.get("/api/experts", headers=owner_api), 200)
-            expert_name = next(
-                item["label"]["zh"] for item in catalog if item["id"] == "ops-engineer"
-            )
-            select = owner.get_by_role("combobox", name="选择专家")
-            select.click()
-            select.fill(expert_name)
-            owner.locator(".octop-select-item-option-content").get_by_text(
-                expert_name, exact=True
+            owner.locator('[data-nav-key="project-groups"]').get_by_role(
+                "button", name="新建群聊"
             ).click()
-            owner.get_by_role("button", name="启用专家", exact=True).click()
-            expect(owner.locator('[aria-label="已启用专家"]')).to_contain_text(expert_name)
+            owner.get_by_role("textbox", name="群聊名称").fill("批量添加群")
+            owner.get_by_role("button", name="创建群聊", exact=True).click()
+            expect(owner.get_by_role("heading", name="批量添加群")).to_be_visible()
+            add_to_picker("为群聊选择智能体", ("ops-engineer", "tencent-cvm-ops"))
+            owner.get_by_role("button", name="添加智能体", exact=True).click()
+            for expert_id in ("ops-engineer", "tencent-cvm-ops"):
+                expect(roster).to_contain_text(names[expert_id])
+            owner.get_by_role("navigation", name="已加入的群聊").get_by_role(
+                "button", name="原生试用群"
+            ).click()
 
             owner.get_by_role("textbox", name="消息").fill(first_message)
             owner.get_by_role("button", name="发送", exact=True).click()

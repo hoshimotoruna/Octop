@@ -32,10 +32,13 @@ from .store import (
 
 ASSETS = Path(__file__).parent
 User = Annotated[object, Depends(current_user)]
+ExpertId = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+MAX_ROSTER_BATCH = 32
 
 
 class ProjectInput(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    expert_ids: list[ExpertId] = Field(default_factory=list, max_length=MAX_ROSTER_BATCH)
 
 
 class MemberInput(BaseModel):
@@ -43,7 +46,11 @@ class MemberInput(BaseModel):
 
 
 class ExpertInput(BaseModel):
-    expert_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    expert_id: ExpertId
+
+
+class ExpertBatchInput(BaseModel):
+    expert_ids: list[ExpertId] = Field(min_length=1, max_length=MAX_ROSTER_BATCH)
 
 
 class ReviewInput(BaseModel):
@@ -168,13 +175,21 @@ class WorkbenchExtension:
                 delivery=body.delivery.model_dump() if body.delivery else None,
             )
 
+        def checked_experts(expert_ids: list[str]) -> tuple[str, ...]:
+            ids = tuple(dict.fromkeys(expert_ids))
+            if ids:
+                catalog = catalog_experts(server)
+                if any(expert_id not in catalog for expert_id in ids):
+                    raise HTTPException(status_code=404, detail="expert_not_found")
+            return ids
+
         @router.get("/projects")
         def list_projects(user: User):
             return store.list_for(str(user.id))
 
         @router.post("/projects", status_code=201)
         def create_project(body: ProjectInput, user: User):
-            return store.create(str(user.id), body.name)
+            return store.create(str(user.id), body.name, checked_experts(body.expert_ids))
 
         @router.get("/projects/{project_id}")
         def group(project_id: str, user: User):
@@ -205,9 +220,12 @@ class WorkbenchExtension:
         @router.put("/projects/{project_id}/experts", status_code=204)
         def enable_expert(project_id: str, body: ExpertInput, user: User):
             store.project(project_id, str(user.id), owner_only=True)
-            if body.expert_id not in catalog_experts(server):
-                raise HTTPException(status_code=404, detail="expert_not_found")
-            store.enable_expert(project_id, str(user.id), body.expert_id)
+            store.enable_experts(project_id, str(user.id), checked_experts([body.expert_id]))
+
+        @router.put("/projects/{project_id}/experts/batch", status_code=204)
+        def enable_expert_batch(project_id: str, body: ExpertBatchInput, user: User):
+            store.project(project_id, str(user.id), owner_only=True)
+            store.enable_experts(project_id, str(user.id), checked_experts(body.expert_ids))
 
         @router.get("/projects/{project_id}/threads")
         def list_threads(project_id: str, user: User):

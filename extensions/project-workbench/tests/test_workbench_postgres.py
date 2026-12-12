@@ -19,6 +19,7 @@ from octop.workbench.octop_project_workbench.postgres import (
     configured_store,
 )
 from octop.workbench.octop_project_workbench.store import (
+    OwnerRequired,
     ProjectNotFound,
     ProjectStore,
     RequestConflict,
@@ -216,3 +217,26 @@ def test_postgres_opt_in_is_independent_and_empty_config_does_not_fallback(
         migrate(path, dsn, dry_run=False)
     with pytest.raises(WorkbenchDatabaseError, match="run offline migration"):
         store.initialize()
+
+
+def test_agent_roster_creation_and_batch_in_postgres(tmp_path, postgres_cluster, monkeypatch):
+    base, _ = postgres_cluster
+    monkeypatch.setenv(DATABASE_ENV, base + "/workbench_test")
+    store = configured_store(tmp_path / "unused.sqlite3")
+    assert isinstance(store, PostgresProjectStore)
+    store.initialize()
+    store.open()
+    try:
+        project = store.create("owner", "Multi-agent", ("one", "two", "two"))["id"]
+        assert store.group(project, "owner")["expert_ids"] == ["one", "two"]
+        store.add_member(project, "owner", "member")
+        with pytest.raises(OwnerRequired):
+            store.enable_experts(project, "member", ("unauthorized",))
+        with pytest.raises(ProjectNotFound):
+            store.enable_experts(project, "outsider", ("unauthorized",))
+        for _ in range(2):
+            store.enable_experts(project, "owner", ("two", "three", "four"))
+        assert store.group(project, "member")["expert_ids"] == ["four", "one", "three", "two"]
+        assert store.tasks(project, "owner", None, 50)["items"] == []
+    finally:
+        store.close()

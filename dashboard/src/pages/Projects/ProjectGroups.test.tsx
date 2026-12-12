@@ -65,7 +65,10 @@ describe("native Octop project groups", () => {
   it("creates a group from the sidebar shortcut and opens the existing project route", async () => {
     api.mockImplementation(async (path, options) => {
       if (path === root && options?.method === "POST") {
-        expect(JSON.parse(String(options.body))).toEqual({ name: a.name });
+        expect(JSON.parse(String(options.body))).toEqual({
+          name: a.name,
+          expert_ids: [],
+        });
         return a;
       }
       if (path === root) return [];

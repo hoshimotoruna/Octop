@@ -361,6 +361,15 @@ def test_live_workbench(tmp_path):
             assert "workbench" in client.get("/workspace/workbench.js").text
             assert detail(client, a, API + "/legacy-project")["name"] == "Before extension upgrade"
             expect_status(client.get(API + "/legacy-project", headers=b), 404)
+            expect_status(
+                client.post(
+                    API,
+                    headers=a,
+                    json={"name": "Rejected roster", "expert_ids": [EXPERT, "unlisted"]},
+                ),
+                404,
+            )
+            assert [p["name"] for p in detail(client, a, API)] == ["Before extension upgrade"]
             a_path = API + "/" + create_project(client, a, "project A")
             b_path = API + "/" + create_project(client, b, "project B")
             assert [p["name"] for p in detail(client, b, API)] == ["project B"]
@@ -406,6 +415,21 @@ def test_live_workbench(tmp_path):
             )
             expect_status(client.post(ta, headers=b, json={"body": f"@{EXPERT} not enabled"}), 422)
             assert len(detail(client, a, ta)) == 2
+            batch_path = a_path + "/experts/batch"
+            roster = [EXPERT, "tencent-cvm-ops", "tencent-cvm-ops"]
+            expect_status(client.put(batch_path, headers=b, json={"expert_ids": roster}), 403)
+            expect_status(
+                client.put(batch_path, headers=outsider, json={"expert_ids": roster}), 404
+            )
+            expect_status(
+                client.put(batch_path, headers=a, json={"expert_ids": [EXPERT, "unlisted"]}), 404
+            )
+            assert detail(client, a, a_path)["expert_ids"] == []
+            for _ in range(2):
+                expect_status(client.put(batch_path, headers=a, json={"expert_ids": roster}), 204)
+            assert detail(client, a, a_path)["expert_ids"] == sorted({EXPERT, "tencent-cvm-ops"})
+            assert detail(client, b, b_path)["expert_ids"] == []
+
             for path, owner in [(a_path, a), (b_path, b)]:
                 expect_status(
                     client.put(path + "/experts", headers=owner, json={"expert_id": EXPERT}), 204
