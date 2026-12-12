@@ -14,6 +14,10 @@ python -m pip install --upgrade ./extensions/project-workbench
 
 工作台使用 `$OCTOP_HOME/project-workbench/projects.sqlite3`（默认根目录 `~/.octop`），即使 Octop 自己使用 PostgreSQL 也是如此。建议只在有持久可写卷的单实例中部署。升级前使用 SQLite 在线备份，或停机后备份该目录；不要在服务运行时只复制主文件而漏掉 WAL。
 
+## 小组试用
+
+新环境从[试用与恢复演练手册](PILOT.md)开始。工作台 0.7.1 提供独立的 SQLite 在线备份和校验命令，带上已提交的 WAL 内容，不覆盖已有文件。Octop 账号库和配置仍需单独备份。
+
 ## 使用
 
 1. 创建项目，创建人即项目管理员。打开「项目管理」，以**完整用户名**添加已有的、启用的 Octop 账号。成员看到所加入的项目；Octop 全局管理员不会自动成为其他人项目的成员。

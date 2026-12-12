@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -521,6 +522,7 @@ def test_real_model(tmp_path):
         port = sock.getsockname()[1]
     home = tmp_path / "real-instance"
     home.mkdir()
+    snapshot = tmp_path / "workbench-before-recovery.sqlite3"
     password = "Workbench9" + secrets.token_hex(12)
     env = {
         **os.environ,
@@ -780,10 +782,35 @@ def test_real_model(tmp_path):
         assert complete["status"] == "completed"
         assert complete["stages"][0]["evidence"][0]["artifact_id"] == output["id"]
 
-    with octop_process(home, env, port) as client:
+        backup_command = [sys.executable, "-m", "octop_project_workbench.backup"]
+        subprocess.run(backup_command + ["create", "--output", str(snapshot)], env=env, check=True)
+        subprocess.run(backup_command + ["check", str(snapshot), "--require-idle"], check=True)
+        later = post(client, b, first_thread, "A message committed after the snapshot.")
+        assert any(message["id"] == later["id"] for message in detail(client, b, first_thread))
+
+    # Retain the Octop accounts from the stopped synthetic instance. Restore
+    # the workbench only from the snapshot into a distinct home.
+    restored = tmp_path / "restored-instance"
+    shutil.copytree(home, restored, ignore=shutil.ignore_patterns("project-workbench"))
+    workbench = restored / "project-workbench"
+    workbench.mkdir(mode=0o700)
+    shutil.copy2(snapshot, workbench / "projects.sqlite3")
+    with octop_process(restored, {**env, "OCTOP_HOME": str(restored)}, port) as client:
+        a = login(client, "wb-owner", password)
         b = login(client, "wb-member", password)
         for discussion, message_id, result in cases:
             assert any(
                 message["id"] == message_id and message["result"] == result
                 for message in detail(client, b, discussion)
             )
+        assert all(message["id"] != later["id"] for message in detail(client, b, first_thread))
+        assert detail(client, a, goal_url) == complete
+        assert detail(client, b, goal_url) == {**complete, "can_manage": False}
+        recovered = detail(client, b, project_url + "/artifacts")
+        assert any(
+            item["id"] == output["id"] and item["review_state"] == "accepted" for item in recovered
+        )
+        download = project_url + f"/file-versions/{output['version_id']}/download"
+        blob = client.get(download, headers=b)
+        assert blob.status_code == 200 and blob.text.strip() == reply["result"]
+        expect_status(client.get(cases[1][0], headers=a), 404)
