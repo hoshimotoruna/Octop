@@ -69,6 +69,8 @@ describe("sidebarNav", () => {
 
     expect(items.map(({ key, path }) => [key, path])).toEqual([
       ["chat", "/chat"],
+      ["project-groups", "/projects"],
+      ["project-chief", "/projects/chief"],
       ["personalization", "/personalization/memory"],
     ]);
   });

@@ -25,6 +25,19 @@ CREATE TABLE IF NOT EXISTS chief_plan_tasks (
     task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
     PRIMARY KEY (plan_id, position)
 );
+
+CREATE TABLE IF NOT EXISTS chief_conversation_turns (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    owner_id TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position > 0),
+    request_id TEXT NOT NULL,
+    user_message TEXT NOT NULL,
+    source_ids TEXT NOT NULL,
+    chief_reply TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, owner_id, position),
+    UNIQUE (project_id, owner_id, request_id)
+);
 """
 
 GOAL_SCHEMA = """

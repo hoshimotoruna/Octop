@@ -12,7 +12,13 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import AvatarDropdown from "../components/AvatarDropdown";
 import CurrentVersionBadge from "../components/CurrentVersionBadge";
-import { ArrowLeftRight, ChevronDown, PanelLeftClose, X } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  PanelLeftClose,
+  Plus,
+  X,
+} from "lucide-react";
 import cx from "classnames";
 import { useTheme } from "../context/ThemeContext";
 import { useLayoutMode } from "../context/LayoutModeContext";
@@ -177,6 +183,7 @@ function NavItemButton({
   const showToggle = Boolean(
     showChatRailToggle && item.key === "chat" && onToggleChatRail,
   );
+  const canCreateGroup = item.key === "project-groups";
   const { label: railLabel, hint: railHint } = historyRailLabels(
     t,
     Boolean(chatRailOpen),
@@ -211,7 +218,7 @@ function NavItemButton({
             : "var(--fn-sidebar-item-text)",
           fontSize: typeSize(14, isMobile),
           fontWeight: 400,
-          paddingRight: showToggle ? 4 : 12,
+          paddingRight: showToggle || canCreateGroup ? 4 : 12,
         }}
       >
         <span
@@ -277,6 +284,17 @@ function NavItemButton({
           title={railHint}
         >
           <ArrowLeftRight size={14} strokeWidth={1.8} aria-hidden />
+        </button>
+      ) : null}
+      {canCreateGroup ? (
+        <button
+          type="button"
+          className={styles.chatRailExpandBtn}
+          onClick={() => onNavigate("/projects?new=1")}
+          aria-label={t("nav.newProjectGroup")}
+          title={t("nav.newProjectGroup")}
+        >
+          <Plus size={15} strokeWidth={1.8} aria-hidden />
         </button>
       ) : null}
     </div>

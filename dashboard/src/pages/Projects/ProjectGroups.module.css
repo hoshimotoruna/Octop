@@ -1,0 +1,151 @@
+.page {
+  display: grid;
+  grid-template-columns: minmax(170px, 220px) minmax(0, 1fr);
+  gap: 20px;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 20px;
+  min-width: 0;
+  width: 100%;
+}
+
+.groups,
+.groupList,
+.active,
+.conversation,
+.threads,
+.composer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+}
+
+.groups {
+  border-right: 1px solid var(--fn-card-border-subtle);
+  padding-right: 16px;
+}
+
+.groupHeading,
+.messageMeta,
+.composerActions,
+.settingsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.groupHeading h3,
+.groupHeading h4,
+.conversation h5 {
+  margin: 0 !important;
+  overflow-wrap: anywhere;
+}
+
+.groupHeading h4 svg {
+  vertical-align: -2px;
+}
+
+.main {
+  min-width: 0;
+}
+
+.discussionGrid {
+  display: grid;
+  grid-template-columns: minmax(140px, 218px) minmax(0, 1fr);
+  min-width: 0;
+  gap: 16px;
+}
+
+.thread {
+  text-align: left;
+  justify-content: flex-start;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.settings :global(.ant-card-body) {
+  display: grid;
+  gap: 8px;
+}
+
+.settingsRow {
+  flex-wrap: nowrap;
+}
+
+.settingsRow > :first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.expertSelect {
+  min-width: 140px;
+}
+
+.composerActions {
+  justify-content: flex-end;
+}
+
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(48vh, 610px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.message {
+  padding: 10px 12px;
+  border: 1px solid var(--fn-card-border-subtle);
+  border-radius: var(--fn-radius-sm);
+  background: var(--fn-bg-primary);
+}
+
+.messageText {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.outcome {
+  margin-top: 10px;
+  border-top: 1px solid var(--fn-card-border-subtle);
+  padding-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .page {
+    grid-template-columns: 1fr;
+    padding: 12px;
+  }
+
+  .groups {
+    border-right: 0;
+    border-bottom: 1px solid var(--fn-card-border-subtle);
+    padding: 0 0 8px;
+  }
+
+  .groupList,
+  .threads {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+
+  .groupList > button,
+  .threads > button {
+    flex: none;
+    width: auto;
+    max-width: 14em;
+  }
+
+  .discussionGrid {
+    grid-template-columns: 1fr;
+  }
+}

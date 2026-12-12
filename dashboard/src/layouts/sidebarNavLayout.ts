@@ -41,6 +41,7 @@ const BUILTIN_ID_BY_LABEL: Record<string, string> = {
 };
 
 const NAV_KEY_SET = new Set<string>(SIDEBAR_NAV_KEYS);
+const INTRODUCED_PROJECT_KEYS = ["project-groups", "project-chief"];
 
 export function catalogItems(sections: NavSection[]): Map<string, NavItem> {
   const items = new Map<string, NavItem>();
@@ -114,8 +115,15 @@ export function editorFromCatalog(
     }
   }
   for (const key of defaultKeyOrder(base)) {
-    if (!seen.has(key)) hidden.push(key);
+    if (!seen.has(key) && !INTRODUCED_PROJECT_KEYS.includes(key))
+      hidden.push(key);
   }
+  // Layouts saved before project collaboration have no override for these
+  // entries. Keep them discoverable without undoing any explicit hidden state.
+  const newProjectEntries = INTRODUCED_PROJECT_KEYS.filter(
+    (key) => catalogKeys.has(key) && !seen.has(key),
+  );
+  ungrouped.splice(ungrouped.indexOf("chat") + 1, 0, ...newProjectEntries);
   return { groups, ungrouped, itemsByGroup, hidden };
 }
 

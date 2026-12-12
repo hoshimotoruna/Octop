@@ -295,6 +295,9 @@
   "nav": {
     "tokens": "终端接入",
     "chat": "对话",
+    "projectGroups": "群聊",
+    "projectChief": "Chief 对话",
+    "newProjectGroup": "新建群聊",
     "common": "常用",
     "control": "环境",
     "experts": "专家",

@@ -295,6 +295,9 @@
   "nav": {
     "tokens": "Terminal access",
     "chat": "Conversation",
+    "projectGroups": "Group chats",
+    "projectChief": "Talk to Chief",
+    "newProjectGroup": "New group chat",
     "common": "Common",
     "control": "Environment",
     "experts": "Experts",

@@ -13,7 +13,8 @@ from pydantic import BaseModel, Field, StringConstraints
 from octop.api.deps import current_user
 
 from .assets import MAX_ATTACHMENTS, MAX_UPLOAD, AssetError, AssetStore
-from .chief import ChiefStore, DraftInput, EditInput, PlanningInput, RevisionInput, suggest
+from .chief import ChiefStore, DraftInput, EditInput, RevisionInput, SuggestInput, suggest
+from .chief_conversation import ChiefConversation, ConversationInput
 from .contracts import DeliveryInput, Key
 from .dispatch import catalog_experts, run_queue
 from .goals import AdvanceInput, GoalInput, GoalStore
@@ -91,6 +92,7 @@ class WorkbenchExtension:
         store = self.store_for(server)
         assets = AssetStore(store)
         plans = ChiefStore(store)
+        conversation = ChiefConversation(store)
         goals = GoalStore(store, plans)
         router = APIRouter(prefix="/api/project-workbench")
 
@@ -323,9 +325,22 @@ class WorkbenchExtension:
         def create_plan(project_id: str, body: DraftInput, user: User):
             return plans.create(project_id, str(user.id), body, set(catalog_experts(server)))
 
+        @router.get("/projects/{project_id}/chief/conversation")
+        def chief_conversation(project_id: str, user: User):
+            return conversation.history(project_id, str(user.id))
+
+        @router.post("/projects/{project_id}/chief/conversation", status_code=201)
+        async def send_chief_message(project_id: str, body: ConversationInput, user: User):
+            return await conversation.send(server, project_id, user.id, body)
+
         @router.post("/projects/{project_id}/chief/suggest", status_code=201)
-        async def suggest_plan(project_id: str, body: PlanningInput, user: User):
-            return await suggest(server, plans, project_id, user.id, body)
+        async def suggest_plan(project_id: str, body: SuggestInput, user: User):
+            context = (
+                conversation.context(project_id, str(user.id))
+                if body.include_conversation
+                else None
+            )
+            return await suggest(server, plans, project_id, user.id, body, conversation=context)
 
         @router.put("/projects/{project_id}/chief/plans/{plan_id}")
         def edit_plan(project_id: str, plan_id: str, body: EditInput, user: User):

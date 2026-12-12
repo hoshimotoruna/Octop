@@ -4,6 +4,8 @@ import { Navigate, useLocation } from "react-router-dom";
 
 // Lazy-loaded pages — Common
 const ExpertsPage = lazy(() => import("../pages/Experts"));
+const ProjectGroupsPage = lazy(() => import("../pages/Projects/ProjectGroups"));
+const ChiefChatPage = lazy(() => import("../pages/Projects/ChiefChat"));
 const CronJobsPage = lazy(() => import("../pages/Control/CronJobs"));
 const ConnectorsPage = lazy(() => import("../pages/Agent/Connectors"));
 const SkillPackagesPage = lazy(() => import("../pages/SkillPackages"));
@@ -58,6 +60,8 @@ export interface RouteConfig {
 
 export const pathToKey: Record<string, string> = {
   "/chat": "chat",
+  "/projects": "project-groups",
+  "/projects/chief": "project-chief",
   // Common
   "/experts": "experts",
   "/tasks": "tasks",
@@ -162,6 +166,8 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/chat", element: null, useWrapper: true },
   { path: "/chat/:agentId", element: null, useWrapper: true },
   { path: "/chat/:agentId/:threadId", element: null, useWrapper: true },
+  { path: "/projects", element: <ProjectGroupsPage /> },
+  { path: "/projects/chief", element: <ChiefChatPage /> },
 
   // Common
   { path: "/experts", element: <ExpertsPage /> },

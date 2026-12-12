@@ -1,0 +1,63 @@
+.page {
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: clamp(12px, 3vw, 32px);
+}
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.header :global(.ant-typography) {
+  margin: 0 auto 0 0;
+}
+.project {
+  min-width: 200px;
+  max-width: 100%;
+}
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 16px;
+}
+.composer,
+.plans,
+.assignment {
+  display: grid;
+  gap: 10px;
+}
+.composer,
+.notice {
+  margin-top: 12px;
+}
+.messages {
+  max-height: 48vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 8px;
+}
+.message {
+  padding: 10px 12px;
+  background: var(--fn-sidebar-item-active-bg);
+  border-radius: 8px;
+}
+.messageBody {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.full {
+  width: 100%;
+}
+.assignment {
+  border-inline-start: 2px solid var(--fn-text-tertiary);
+  padding-inline-start: 10px;
+}
+@media (max-width: 860px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

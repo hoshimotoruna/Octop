@@ -36,6 +36,8 @@ describe("sidebarNavLayout", () => {
     const editor = editorFromCatalog(sections, null);
     expect(editor.ungrouped).toEqual([
       "chat",
+      "project-groups",
+      "project-chief",
       "experts",
       "tasks",
       "token-usage",
@@ -68,7 +70,11 @@ describe("sidebarNavLayout", () => {
       "settings",
       "control",
     ]);
-    expect(applied[0]?.items.map((item) => item.key)).toEqual(["chat"]);
+    expect(applied[0]?.items.map((item) => item.key)).toEqual([
+      "chat",
+      "project-groups",
+      "project-chief",
+    ]);
     expect(applied[1]?.title).toBe("配置");
     expect(applied[1]?.items.map((item) => item.key)).toEqual([
       "personalization",
@@ -81,7 +87,11 @@ describe("sidebarNavLayout", () => {
       groups: [{ id: "settings" }],
       items: [{ key: "chat" }],
     });
-    expect(editor.ungrouped).toEqual(["chat"]);
+    expect(editor.ungrouped).toEqual([
+      "chat",
+      "project-groups",
+      "project-chief",
+    ]);
     expect(editor.hidden).toContain("experts");
     expect(editor.hidden).toContain("personalization");
     expect(
@@ -92,6 +102,15 @@ describe("sidebarNavLayout", () => {
         .flatMap((section) => section.items.map((item) => item.key))
         .includes("experts"),
     ).toBe(false);
+  });
+
+  it("shows new project entries in older layouts but respects explicit hiding", () => {
+    const old = editorFromCatalog(catalog(), {
+      groups: [],
+      items: [{ key: "chat" }, { key: "project-chief", hidden: true }],
+    });
+    expect(old.ungrouped).toEqual(["chat", "project-groups"]);
+    expect(old.hidden).toContain("project-chief");
   });
 
   it("moves a deleted group's items to the front of the ungrouped list", () => {

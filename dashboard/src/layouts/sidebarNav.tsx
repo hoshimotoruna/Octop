@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import {
   Monitor,
   MessageSquareText,
+  MessagesSquare,
+  Bot,
   Timer,
   SlidersHorizontal,
   Waypoints,
@@ -68,6 +70,8 @@ export interface NavSection {
 /** Every nav item key the sidebar can show. Keep in sync with `SIDEBAR_NAV_KEYS` in `octop.infra.users.preferences`. */
 export const SIDEBAR_NAV_KEYS = [
   "chat",
+  "project-groups",
+  "project-chief",
   "experts",
   "tasks",
   "token-usage",
@@ -159,6 +163,18 @@ export function buildNavSections(
       path: "/chat",
       icon: <MessageSquareText size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.chat",
+    },
+    {
+      key: "project-groups",
+      path: "/projects",
+      icon: <MessagesSquare size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.projectGroups",
+    },
+    {
+      key: "project-chief",
+      path: "/projects/chief",
+      icon: <Bot size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.projectChief",
     },
   ];
   if (navAllowed(user, "experts")) {
