@@ -202,7 +202,7 @@ function pickArtifact(artifact) {
   option.selected = true;
   el("new-asset-options").querySelector("details").open = true;
   el("new-message").focus();
-  status.textContent = "已选中成果。请指定接力专家，再发送派单。";
+  status.textContent = "已选中成果。请指定接力智能体，再发送派单。";
 }
 
 function taskAssetSummary(task, project) {

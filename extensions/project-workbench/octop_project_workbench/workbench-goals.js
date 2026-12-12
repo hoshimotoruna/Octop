@@ -51,7 +51,7 @@ function drawGoalStageInputs(stages) {
     item.append(create("strong", "第 " + (index + 1) + " 阶段"));
     const select = create("select");
     select.required = true;
-    select.append(new Option("请选择未派发的 Chief 草稿", ""));
+    select.append(new Option("请选择未派发的助理草稿", ""));
     for (const plan of availableGoalPlans) {
       const option = new Option(plan.goal.slice(0, 90) + " · v" + plan.revision, plan.id);
       option.dataset.revision = plan.revision;
@@ -75,7 +75,7 @@ function drawGoalStageInputs(stages) {
       drawGoalStageInputs(values);
     });
     item.append(
-      labeledGoalInput("选择 Chief 草稿", select),
+      labeledGoalInput("选择助理草稿", select),
       labeledGoalInput("阶段验收要求", criteria),
       labeledGoalInput("每项任务都需要已验收成果", check), remove,
     );

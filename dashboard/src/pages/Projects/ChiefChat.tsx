@@ -67,8 +67,8 @@ function failure(error: unknown, copy: Copy): string {
   if (error instanceof ApiResponseError) {
     if (error.status === 403)
       return copy(
-        "只有项目管理员能与 Chief 对话。",
-        "Only the project owner can talk to Chief.",
+        "只有项目管理员能和助理对话。",
+        "Only the project owner can talk to the assistant.",
       );
     if (error.status === 404)
       return copy(
@@ -87,7 +87,7 @@ function failure(error: unknown, copy: Copy): string {
       );
   }
   return copy(
-    "没能完成这一步。请检查资料、已启用专家和模型配置，再重试。",
+    "没能完成这一步。请检查资料、已启用智能体和模型配置，再重试。",
     "Could not complete this step. Check the sources, enabled experts, and model configuration, then retry.",
   );
 }
@@ -259,7 +259,7 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
 
   return (
     <div className={styles.columns}>
-      <Card title={copy("与 Chief 对话", "Talk to Chief")}>
+      <Card title={copy("和助理对话", "Talk to the assistant")}>
         {problem !== null && (
           <Alert
             className={styles.notice}
@@ -284,7 +284,7 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
             showIcon
             type="warning"
             message={copy(
-              "部分资料、专家或草稿列表暂不可用。",
+              "部分资料、智能体或草稿列表暂不可用。",
               "Some sources, experts, or drafts could not be loaded.",
             )}
           />
@@ -294,15 +294,15 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={copy(
-              "告诉 Chief 你的目标，它会和你一起梳理。",
-              "Tell Chief your goal and work through it together.",
+              "告诉助理你的目标，它会和你一起梳理。",
+              "Tell the assistant your goal and work through it together.",
             )}
           />
         )}
         <div
           className={styles.messages}
           role="log"
-          aria-label={copy("Chief 对话记录", "Chief conversation history")}
+          aria-label={copy("助理对话记录", "Assistant chat history")}
         >
           {history.map((message) => (
             <div
@@ -311,7 +311,9 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
               data-chief-role={message.role}
             >
               <Typography.Text strong>
-                {message.role === "user" ? copy("你", "You") : "Chief"}
+                {message.role === "user"
+                  ? copy("你", "You")
+                  : copy("助理", "Assistant")}
               </Typography.Text>
               <div className={styles.messageBody}>{message.content}</div>
             </div>
@@ -326,8 +328,8 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
         >
           <Typography.Text type="secondary">
             {copy(
-              "Chief 只读取当前对话和你这次选中的资料，不会自行派单。",
-              "Chief sees this conversation and the sources selected for this request. It never dispatches automatically.",
+              "助理只读取当前对话和你这次选中的资料，不会自行派单。",
+              "The assistant sees this conversation and the sources selected for this request. It never dispatches automatically.",
             )}
           </Typography.Text>
           <Select
@@ -348,7 +350,7 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
             value={input}
             onChange={(event) => setInput(event.target.value)}
             disabled={pending}
-            aria-label={copy("给 Chief 的消息", "Message for Chief")}
+            aria-label={copy("给助理的消息", "Message for the assistant")}
             maxLength={1600}
             rows={3}
           />
@@ -358,7 +360,7 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
             loading={pending}
             disabled={!historyReady || !input.trim()}
           >
-            {copy("发送给 Chief", "Send to Chief")}
+            {copy("发送给助理", "Send to the assistant")}
           </Button>
         </form>
       </Card>
@@ -400,7 +402,7 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
             {!experts.length && (
               <Typography.Text type="secondary">
                 {copy(
-                  "生成前，请先在群聊启用一位专家。",
+                  "生成前，请先在群聊启用一位智能体。",
                   "Enable an expert in the group first.",
                 )}
               </Typography.Text>
@@ -472,7 +474,7 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
                       onChange={(expert_id) => change({ expert_id })}
                       disabled={!editable || pending}
                       aria-label={copy(
-                        `第 ${index + 1} 项专家`,
+                        `第 ${index + 1} 项智能体`,
                         `Expert for assignment ${index + 1}`,
                       )}
                     />
@@ -601,7 +603,7 @@ export default function ChiefChatPage() {
     <main className={styles.page}>
       <div className={styles.header}>
         <Typography.Title level={3}>
-          {copy("Chief 对话", "Talk to Chief")}
+          {copy("助理", "Assistant")}
         </Typography.Title>
         <Select
           className={styles.project}

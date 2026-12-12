@@ -198,15 +198,15 @@ function SessionsPanel(props: Props) {
   const read = useRead<SessionSummary[]>(path, version);
   return (
     <section
-      aria-label={copy("专家会话", "Expert sessions")}
+      aria-label={copy("智能体会话", "Agent sessions")}
       className={styles.panel}
     >
       <Typography.Title level={4}>
-        {copy("专家会话", "Expert sessions")}
+        {copy("智能体会话", "Agent sessions")}
       </Typography.Title>
       <Typography.Paragraph type="secondary">
         {copy(
-          "同一位专家在不同项目、不同讨论串里的会话分开保存。",
+          "同一位智能体在不同项目、不同讨论串里的会话分开保存。",
           "Each expert has a separate session for each project and discussion.",
         )}
       </Typography.Paragraph>
@@ -215,7 +215,9 @@ function SessionsPanel(props: Props) {
       ) : !read.data ? (
         <Spin />
       ) : read.data.length === 0 ? (
-        <Empty description={copy("还没有专家会话", "No expert sessions yet")} />
+        <Empty
+          description={copy("还没有智能体会话", "No agent sessions yet")}
+        />
       ) : (
         <nav
           className={styles.list}

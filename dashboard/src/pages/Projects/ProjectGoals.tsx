@@ -67,7 +67,7 @@ function goalError(error: unknown, local: Local) {
         );
       case "chief_expert_not_enabled":
         return local(
-          "草稿中有未启用的专家，请先更新专家或草稿。",
+          "草稿中有未启用的智能体，请先更新智能体或草稿。",
           "A draft expert is unavailable. Update the roster or draft.",
         );
       case "chief_source_not_selected":
@@ -225,7 +225,7 @@ function StageCard({
           </Typography.Text>
           <Space size={[12, 4]} wrap>
             <Link to={href(project, { view: "plans", plan: stage.plan_id })}>
-              {local("查看 Chief 草稿", "View Chief draft")}
+              {local("查看助理草稿", "View assistant draft")}
             </Link>
             <Typography.Text type="secondary">
               v{stage.plan_revision}
@@ -727,8 +727,8 @@ function CreateGoal({
       <div className={styles.form}>
         <Typography.Text type="secondary">
           {local(
-            "按顺序选择 1 至 4 份已保存、未派发的 Chief 草稿。保存目标不会派单。",
-            "Select 1–4 saved, undispatched Chief drafts in order. Saving a goal does not dispatch tasks.",
+            "按顺序选择 1 至 4 份已保存、未派发的助理草稿。保存目标不会派单。",
+            "Select 1–4 saved, undispatched assistant drafts in order. Saving a goal does not dispatch tasks.",
           )}
         </Typography.Text>
         {!drafts.data && !drafts.error && <Skeleton active />}
@@ -747,7 +747,7 @@ function CreateGoal({
               <>
                 {local("还没有可用草稿。", "There are no available drafts. ")}
                 <Link to={planLink}>
-                  {local("前往 Chief 草稿", "Open Chief drafts")}
+                  {local("前往助理草稿", "Open assistant drafts")}
                 </Link>
               </>
             }
@@ -807,8 +807,8 @@ function CreateGoal({
                   optionFilterProp="label"
                   aria-label={stageLabel + local(" 草稿", " draft")}
                   placeholder={local(
-                    "选择已保存的 Chief 草稿",
-                    "Select a saved Chief draft",
+                    "选择已保存的助理草稿",
+                    "Select a saved assistant draft",
                   )}
                   value={
                     !planChanged && stage.plan_id ? stage.plan_id : undefined

@@ -12,9 +12,9 @@ const codes = {
   not_found: "找不到这个项目或讨论，或你没有访问权限。",
   owner_required: "只有项目管理员能进行这项操作。",
   user_not_found: "没有找到该 Octop 用户，请核对完整用户名。",
-  expert_not_found: "没有找到该 Octop 专家。",
-  expert_not_enabled: "该专家尚未在当前项目启用。",
-  instruction_required: "请在 @专家 后面写明要做的事。",
+  expert_not_found: "没有找到该 Octop 智能体。",
+  expert_not_enabled: "该智能体尚未在当前项目启用。",
+  instruction_required: "请在 @智能体 后面写明要做的事。",
   request_conflict: "这条发送记录与原内容不一致，请核对后重新提交。",
   task_operator_required: "只有派单人或项目管理员可以操作这项任务。",
   task_state_conflict: "任务状态已变化，请查看最新执行记录。",
@@ -23,24 +23,24 @@ const codes = {
   file_too_large: "单文件不能超过 2 MiB。",
   storage_limit: "项目文件或成果已达到存储上限。",
   invalid_attachments: "一次最多选三个不重复的文件版本。",
-  attachment_not_text: "此版本可下载，但不能作为 UTF-8 文本资料派给专家。",
-  artifact_not_accepted: "成果需要在本项目验收通过后，才能交给下一位专家。",
-  chief_no_experts: "请先为这个项目启用至少一位专家。",
-  chief_expert_not_enabled: "分工中有未启用或不可用的专家。",
+  attachment_not_text: "此版本可下载，但不能作为 UTF-8 文本资料派给智能体。",
+  artifact_not_accepted: "成果需要在本项目验收通过后，才能交给下一位智能体。",
+  chief_no_experts: "请先为这个项目启用至少一位智能体。",
+  chief_expert_not_enabled: "分工中有未启用或不可用的智能体。",
   chief_source_not_selected: "任务资料必须来自本草稿已选定的版本列表，且不能重复。",
   chief_revision_conflict: "草稿已在其他页面更新。重新打开最新版并核对后再操作。",
   chief_already_dispatched: "这份计划已经派单，不能再改。",
-  chief_model_unavailable: "Chief 暂时没有可用模型，可以手动创建草稿。",
-  chief_model_timeout: "Chief 的模型响应超时，可以重试或手动创建草稿。",
+  chief_model_unavailable: "助理暂时没有可用模型，可以手动创建草稿。",
+  chief_model_timeout: "助理的模型响应超时，可以重试或手动创建草稿。",
   chief_quota: "当前账号的模型额度不足，可以手动创建草稿。",
   chief_invalid_suggestion: "模型没有返回合规分工，没有创建任务。可以重试或手动创建草稿。",
-  goal_plan_reserved: "这份 Chief 草稿已锁定给一个 Goal，请在该 Goal 内推进。",
-  goal_duplicate_plan: "同一个 Chief 草稿只能用于一个阶段。",
+  goal_plan_reserved: "这份助理草稿已锁定给一个 Goal，请在该 Goal 内推进。",
+  goal_duplicate_plan: "同一个助理草稿只能用于一个阶段。",
   goal_inactive: "这个 Goal 当前不能执行该操作。",
   goal_wrong_stage: "当前阶段已变化，请刷新 Goal 进度。",
   goal_tasks_incomplete: "阶段任务还没有全部成功，请查看任务状态。",
   goal_artifacts_unapproved: "每项任务都需要本次执行的已验收成果。",
-  attachments_require_dispatch: "选资料或交付格式时，请在消息开头 @专家 派单。",
+  attachments_require_dispatch: "选资料或交付格式时，请在消息开头 @智能体 派单。",
   run_not_archivable: "只有已完成的执行能归档。",
   already_reviewed: "成果已经复核，不能重复改判。",
   checks_failed: "自动检查未通过，不能确认通过。",
@@ -51,13 +51,13 @@ const taskStatus = {
 };
 const taskErrors = {
   interrupted: "服务重启或任务中断，未自动重试。",
-  expert_unavailable: "专家已不可用。",
+  expert_unavailable: "智能体已不可用。",
   user_unavailable: "派单人已没有访问权限。",
   model_unavailable: "没有可用或已获授权的模型。",
   quota_exceeded: "派单人的模型额度已用完。",
   timeout: "模型响应超时。",
   empty_result: "模型没有返回有效文本。",
-  execution_failed: "专家执行失败，请查看服务器日志。",
+  execution_failed: "智能体执行失败，请查看服务器日志。",
 };
 
 let projects = [];
@@ -195,7 +195,7 @@ function drawGroup(group) {
     if (id.startsWith("project-agent-")) labels.delete(id);
   }
   for (const item of group.project_agents || []) labels.set(item.id, item.name);
-  el("enabled").textContent = "已启用专家：" + (enabled.map((id) => labels.get(id) || id).join("、") || "暂无");
+  el("enabled").textContent = "已启用智能体：" + (enabled.map((id) => labels.get(id) || id).join("、") || "暂无");
   el("brief-display").textContent = group.brief || "暂无共享资料。";
   el("brief").value = group.brief;
   const owner = group.role === "owner";
@@ -205,7 +205,7 @@ function drawGroup(group) {
   el("brief-form").hidden = !owner;
   const options = [...labels.entries()].filter(([id]) => !enabled.includes(id));
   el("catalog").replaceChildren(
-    new Option(options.length ? "请选择专家" : "没有其他可用专家", ""),
+    new Option(options.length ? "请选择智能体" : "没有其他可用智能体", ""),
     ...options.map(([id, label]) => new Option(label + "（" + id + "）", id))
   );
   drawMentions();
@@ -294,7 +294,7 @@ function drawTaskDetail(task, project) {
   const title = create("p", task.instruction, "body");
   const original = create("a", "回到原讨论串");
   original.href = href(project, task.thread_id);
-  const sessionLink = create("button", "查看专家会话");
+  const sessionLink = create("button", "查看智能体会话");
   sessionLink.type = "button";
   sessionLink.addEventListener("click", () => showExpertSession(task.session_id));
   const controls = create("div", undefined, "task-actions");
@@ -506,7 +506,7 @@ for (const [form, suffix] of [["members-form", "members"], ["brief-form", "brief
     const group = await request(groupPath(project));
     if (revision !== identity) return;
     drawGroup(group);
-    status.textContent = suffix === "members" ? "成员已添加。" : suffix === "experts" ? "专家已启用。" : "资料已保存。";
+    status.textContent = suffix === "members" ? "成员已添加。" : suffix === "experts" ? "智能体已启用。" : "资料已保存。";
   });
 }
 submit("new-thread", async (data, revision, { project }) => {

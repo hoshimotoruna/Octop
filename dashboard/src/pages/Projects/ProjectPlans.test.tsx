@@ -177,7 +177,7 @@ describe("native Chief assignment plans", () => {
     expect(screen.queryByText("未审核资料.md")).not.toBeInTheDocument();
     await user.click(await screen.findByText("已验收成果：已确认清单.md"));
     await user.click(
-      screen.getByRole("checkbox", { name: "生成时参考最近的 Chief 对话" }),
+      screen.getByRole("checkbox", { name: "生成时参考最近的助理对话" }),
     );
     expect(api.mock.calls.every(([, options]) => !options?.method)).toBe(true);
     await user.click(screen.getByRole("button", { name: "生成分工草稿" }));

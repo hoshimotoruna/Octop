@@ -156,8 +156,8 @@ function readableRunError(code: string, local: Localize) {
   const errors: Record<string, [string, string]> = {
     interrupted: ["任务被中断，可按权限重试。", "The run was interrupted."],
     expert_unavailable: [
-      "该专家暂不可用。",
-      "This expert is temporarily unavailable.",
+      "该智能体暂不可用。",
+      "This agent is temporarily unavailable.",
     ],
     user_unavailable: [
       "发起人账号不可用。",
@@ -384,7 +384,7 @@ function TaskDetails({
                       if (task.session_id) onOpenSession(task.session_id);
                     }}
                   >
-                    {local("查看专家会话", "View expert session")}
+                    {local("查看智能体会话", "View agent session")}
                   </Button>
                 )}
               </Space>

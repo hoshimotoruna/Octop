@@ -19,6 +19,7 @@ from .contracts import DeliveryInput, Key
 from .dispatch import catalog_experts, run_queue
 from .goals import AdvanceInput, GoalInput, GoalStore
 from .postgres import PostgresProjectStore, configured_store
+from .presets import PresetLocale, PresetSelectionError, preset_agents, team_presets
 from .store import (
     ExpertNotEnabled,
     InstructionRequired,
@@ -40,6 +41,9 @@ MAX_ROSTER_BATCH = 32
 class ProjectInput(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     expert_ids: list[ExpertId] = Field(default_factory=list, max_length=MAX_ROSTER_BATCH)
+    preset_id: ExpertId | None = None
+    preset_role_ids: list[ExpertId] | None = Field(default=None, max_length=MAX_ROSTER_BATCH)
+    preset_locale: PresetLocale = "zh"
 
 
 class MemberInput(BaseModel):
@@ -200,13 +204,29 @@ class WorkbenchExtension:
                     raise HTTPException(status_code=404, detail="expert_not_found")
             return ids
 
+        @router.get("/team-presets")
+        def list_team_presets(_user: User):
+            return team_presets()
+
         @router.get("/projects")
         def list_projects(user: User):
             return store.list_for(str(user.id))
 
         @router.post("/projects", status_code=201)
         def create_project(body: ProjectInput, user: User):
-            return store.create(str(user.id), body.name, checked_experts(body.expert_ids))
+            try:
+                roles = preset_agents(body.preset_id, body.preset_role_ids, body.preset_locale)
+            except PresetSelectionError as exc:
+                code = str(exc)
+                raise HTTPException(
+                    status_code=404 if code == "preset_not_found" else 422, detail=code
+                ) from None
+            return store.create(
+                str(user.id),
+                body.name,
+                checked_experts(body.expert_ids),
+                initial_agents=roles,
+            )
 
         @router.get("/projects/{project_id}")
         def group(project_id: str, user: User):

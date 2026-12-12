@@ -203,8 +203,8 @@ def browser_assets(client, password, project, first, file_id):
             page.get_by_role("button", name="确认通过").last.click()
             expect(page.get_by_role("status")).to_contain_text("成果已验收")
             assert "browser-newer-only" not in page.locator("#messages").inner_text()
-            page.get_by_role("button", name="查看专家会话").click()
-            expect(page.get_by_role("region", name="专家会话详情")).to_contain_text(
+            page.get_by_role("button", name="查看智能体会话").click()
+            expect(page.get_by_role("region", name="智能体会话详情")).to_contain_text(
                 "browser archive"
             )
             page.get_by_role("button", name="在原讨论继续派单").click()

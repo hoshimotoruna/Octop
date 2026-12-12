@@ -165,6 +165,38 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             owner.get_by_role("button", name="添加智能体", exact=True).click()
             for expert_id in ("ops-engineer", "tencent-cvm-ops"):
                 expect(roster).to_contain_text(names[expert_id])
+            owner.locator('[data-nav-key="project-groups"]').get_by_role(
+                "button", name="新建群聊"
+            ).click()
+            owner.get_by_text("预设智能体团队", exact=True).click()
+            for role in ("市场分析", "竞品研究", "利润测算"):
+                expect(owner.get_by_role("checkbox", name=role)).to_be_checked()
+            expect(owner.get_by_role("textbox", name="群聊名称")).to_have_value("跨境选品团队")
+            owner.get_by_role("checkbox", name="利润测算").uncheck()
+            owner.get_by_role("textbox", name="群聊名称").fill("选品测试群")
+            add_to_picker("为新群选择智能体", ("ops-engineer",))
+            owner.get_by_role("button", name="创建群聊", exact=True).click()
+            expect(owner.get_by_role("heading", name="选品测试群")).to_be_visible()
+            expect(roster).to_contain_text("市场分析")
+            expect(roster).to_contain_text("竞品研究")
+            expect(roster).to_contain_text(names["ops-engineer"])
+            expect(roster).not_to_contain_text("利润测算")
+            preset_api = API + "/" + re.search(r"[?&]project=([a-f0-9]+)", owner.url).group(1)
+            snapshot = expect_status(client.get(preset_api, headers=owner_api), 200)[
+                "project_agents"
+            ]
+            assert (
+                expect_status(client.get(preset_api + "/tasks", headers=owner_api), 200)["items"]
+                == []
+            )
+            assert calls == []
+            market_id = next(item["id"] for item in snapshot if item["name"] == "市场分析")
+            owner.get_by_role("textbox", name="消息").fill(f"@{market_id} 整理已提供的市场资料")
+            owner.get_by_role("button", name="发送", exact=True).click()
+            expect(owner.get_by_role("log")).to_contain_text(
+                "专家已回写：整理已提供的市场资料", timeout=15000
+            )
+            assert len(calls) == 1 and calls[-1]["tools"] is None
             owner.get_by_role("navigation", name="已加入的群聊").get_by_role(
                 "button", name="原生试用群"
             ).click()
@@ -179,6 +211,8 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
 
             member = sign_in(client, "wb-member")
             member.goto(discussion_url)
+            member_api = login(client, "wb-member", password)
+            expect_status(client.get(preset_api, headers=member_api), 404)
             expect(member.get_by_role("button", name="创建智能体", exact=True)).to_have_count(0)
             expect(member.get_by_text("群资料员", exact=True)).to_be_visible()
             member.get_by_role("textbox", name="消息").fill(f"@ops-engineer {secret_message}")
@@ -193,7 +227,7 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             assert existing == 1
 
             owner.locator('[data-nav-key="project-chief"]').get_by_role(
-                "button", name="Chief 对话"
+                "button", name="助理"
             ).click()
             owner.get_by_role("combobox", name="选择项目").click()
             owner.locator(".octop-select-item-option-content").get_by_text(
@@ -201,8 +235,8 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             ).click()
             chief_url = owner.url
             for message in (chief_turn_1, chief_turn_2):
-                owner.get_by_role("textbox", name="给 Chief 的消息").fill(message)
-                owner.get_by_role("button", name="发送给 Chief").click()
+                owner.get_by_role("textbox", name="给助理的消息").fill(message)
+                owner.get_by_role("button", name="发送给助理").click()
                 expect(owner.get_by_role("log")).to_contain_text("Chief 回复：" + message)
             assert calls[-1]["conversation"][0]["content"] == chief_turn_1
             assert secret_message not in str(calls[-1])
@@ -244,6 +278,11 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             expect(member.get_by_text(chief_turn_1, exact=True)).to_have_count(0)
 
         with octop_process(home, env, port) as client:
+            owner_api = login(client, "wb-owner", password)
+            assert (
+                expect_status(client.get(preset_api, headers=owner_api), 200)["project_agents"]
+                == snapshot
+            )
             owner.goto(chief_url)
             expect(owner.get_by_role("log")).to_contain_text("Chief 回复：" + chief_turn_2)
             owner.goto(discussion_url)

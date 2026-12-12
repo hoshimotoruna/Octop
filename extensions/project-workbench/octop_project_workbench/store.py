@@ -288,7 +288,14 @@ class ProjectStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def create(self, owner_id: str, name: str, expert_ids: tuple[str, ...] = ()) -> dict:
+    def create(
+        self,
+        owner_id: str,
+        name: str,
+        expert_ids: tuple[str, ...] = (),
+        *,
+        initial_agents: tuple[tuple[str, str], ...] = (),
+    ) -> dict:
         project_id = uuid4().hex
         with self.connection(write=True) as db:
             db.execute(
@@ -296,6 +303,8 @@ class ProjectStore:
                 (project_id, owner_id, name),
             )
             self._insert_experts(db, project_id, expert_ids)
+            for agent_name, instructions in initial_agents:
+                self._insert_project_agent(db, project_id, agent_name, instructions)
         return {"id": project_id, "name": name, "role": "owner"}
 
     def group(self, project_id: str, user_id: str) -> dict:
@@ -390,13 +399,19 @@ class ProjectStore:
                 if previous["instructions"] != instructions:
                     raise ProjectAgentNameConflict
                 return {"id": previous["id"], "name": name}
-            agent_id = PROJECT_AGENT_PREFIX + uuid4().hex
-            self._insert_experts(db, project_id, (agent_id,))
-            db.execute(
-                "INSERT INTO project_agents (id, project_id, name, instructions) VALUES (?, ?, ?, ?)",
-                (agent_id, project_id, name, instructions),
-            )
-            return {"id": agent_id, "name": name}
+            return self._insert_project_agent(db, project_id, name, instructions)
+
+    @staticmethod
+    def _insert_project_agent(
+        db: sqlite3.Connection, project_id: str, name: str, instructions: str
+    ) -> dict:
+        agent_id = PROJECT_AGENT_PREFIX + uuid4().hex
+        ProjectStore._insert_experts(db, project_id, (agent_id,))
+        db.execute(
+            "INSERT INTO project_agents (id, project_id, name, instructions) VALUES (?, ?, ?, ?)",
+            (agent_id, project_id, name, instructions),
+        )
+        return {"id": agent_id, "name": name}
 
     def project_agent(self, project_id: str, user_id: str, agent_id: str) -> dict | None:
         with self.connection(snapshot=True) as db:

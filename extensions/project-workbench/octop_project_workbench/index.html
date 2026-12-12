@@ -71,7 +71,7 @@
             <summary>项目共享资料</summary>
             <p id="brief-display" class="body"></p>
             <form id="brief-form" hidden>
-              <label for="brief">项目资料（可供本项目专家参考）</label>
+              <label for="brief">项目资料（可供本项目智能体参考）</label>
               <textarea id="brief" name="body" maxlength="8000" rows="3"></textarea>
               <button type="submit">保存资料</button>
             </form>
@@ -84,15 +84,15 @@
               <button type="submit">添加成员</button>
             </form>
             <form id="experts-form">
-              <label for="catalog">Octop 专家</label>
+              <label for="catalog">Octop 智能体</label>
               <select id="catalog" name="expert_id" required></select>
-              <button type="submit">启用专家</button>
+              <button type="submit">启用智能体</button>
             </form>
           </details>
         </div>
         <details class="panel" id="files-panel">
           <summary>项目文件</summary>
-          <p class="muted">单文件最多 2 MiB。只有 UTF-8 文本版本可用作专家资料。</p>
+          <p class="muted">单文件最多 2 MiB。只有 UTF-8 文本版本可用作智能体资料。</p>
           <form id="file-upload">
             <label for="upload-revision">上传到</label>
             <select id="upload-revision" name="file_id"><option value="">作为新文件</option></select>
@@ -109,12 +109,12 @@
           <ul id="project-artifacts" aria-label="成果列表"></ul>
         </details>
         <details class="panel" id="chief-panel">
-          <summary>Chief 分工</summary>
-          <p class="muted">最多四项任务。只使用已启用的专家；草稿不会自动派单。</p>
+          <summary>助理分工</summary>
+          <p class="muted">最多四项任务。只使用已启用的智能体；草稿不会自动派单。</p>
           <form id="chief-new" hidden>
             <label for="chief-goal">分工目标</label>
             <textarea id="chief-goal" rows="3" maxlength="1200" required></textarea>
-            <label for="chief-sources">Chief 可用资料（最多 3 个版本）</label>
+            <label for="chief-sources">助理可用资料（最多 3 个版本）</label>
             <select id="chief-sources" multiple size="3"></select>
             <div class="task-actions">
               <button type="submit">生成分工草稿</button>
@@ -123,7 +123,7 @@
           </form>
           <button id="chief-refresh" type="button">刷新分工记录</button>
           <ul id="chief-list" aria-label="分工记录"></ul>
-          <section id="chief-editor" aria-label="Chief 草稿详情" hidden>
+          <section id="chief-editor" aria-label="助理草稿详情" hidden>
             <h3 id="chief-heading">分工草稿</h3>
             <p id="chief-description" class="muted"></p>
             <fieldset id="chief-fields">
@@ -142,7 +142,7 @@
         </details>
         <details class="panel" id="goal-panel">
           <summary>分阶段 Goal</summary>
-          <p class="muted">选用已保存的 Chief 草稿，每次只派发当前阶段。保存 Goal 不派单。</p>
+          <p class="muted">选用已保存的助理草稿，每次只派发当前阶段。保存 Goal 不派单。</p>
           <form id="goal-form" hidden>
             <label for="goal-title">Goal 名称</label>
             <input id="goal-title" maxlength="180" required>
@@ -177,11 +177,11 @@
           </form>
         </section>
         <details class="panel" id="expert-sessions">
-          <summary>专家会话</summary>
-          <p class="muted">按项目、讨论串和专家区分。展示最近 50 个会话。</p>
+          <summary>智能体会话</summary>
+          <p class="muted">按项目、讨论串和智能体区分。展示最近 50 个会话。</p>
           <button id="sessions-refresh" type="button">刷新会话</button>
-          <ul id="session-list" aria-label="专家会话列表"></ul>
-          <section id="session-detail" hidden aria-label="专家会话详情"></section>
+          <ul id="session-list" aria-label="智能体会话列表"></ul>
+          <section id="session-detail" hidden aria-label="智能体会话详情"></section>
         </details>
         <section class="panel" id="tasks-panel" aria-labelledby="tasks-title">
           <h3 id="tasks-title">项目任务</h3>

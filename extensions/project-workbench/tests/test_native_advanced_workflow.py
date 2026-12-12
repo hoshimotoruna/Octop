@@ -134,7 +134,7 @@ def test_native_advanced_workflow(tmp_path, request, postgres):
                 201,
             )
             page = page_for(client, owner, front)
-            page.get_by_role("tab", name="Chief 分工", exact=True).click()
+            page.get_by_role("tab", name="助理分工", exact=True).click()
             page.get_by_role("button", name="新建分工草稿", exact=True).click()
             page.get_by_role("textbox", name="分工目标", exact=True).fill("专门生成草稿")
             page.get_by_role("button", name="生成分工草稿", exact=True).click()
@@ -276,7 +276,7 @@ def test_native_advanced_workflow(tmp_path, request, postgres):
             assert calls[-1]["attachments"][0]["text"].strip() == "已分析：CURRENT-ONLY"
             assert "OTHER-ONLY" not in str(calls[-1])
             page.get_by_role("button", name="查看任务", exact=True).last.click()
-            page.get_by_role("button", name="查看专家会话", exact=True).click()
+            page.get_by_role("button", name="查看智能体会话", exact=True).click()
             expect(page.get_by_role("region", name="会话详情", exact=True)).to_be_visible()
             expect(page.get_by_text("按已验收成果续派", exact=True)).to_be_visible()
             session = parse_qs(urlparse(page.url).query)["session"][0]

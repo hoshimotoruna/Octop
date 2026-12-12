@@ -107,20 +107,20 @@ function userError(error: unknown, copy: Local) {
   switch (key) {
     case "chief_model_unavailable":
       return copy(
-        "没有可用的 Chief 模型，请检查模型配置。",
-        "No Chief model is available. Check the model settings.",
+        "没有可用的助理模型，请检查模型配置。",
+        "No assistant model is available. Check the model settings.",
       );
     case "chief_model_timeout":
       return copy(
-        "Chief 生成草稿超时，请稍后重试。",
-        "Chief timed out while drafting. Try again.",
+        "助理生成草稿超时，请稍后重试。",
+        "The assistant timed out while drafting. Try again.",
       );
     case "chief_quota":
       return copy("模型额度不足。", "The model quota has been reached.");
     case "chief_expert_not_enabled":
     case "chief_no_experts":
       return copy(
-        "先到群聊启用所需专家。",
+        "先到群聊启用所需智能体。",
         "Enable the required experts in the group first.",
       );
     case "goal_plan_reserved":
@@ -286,12 +286,12 @@ function AssignmentFields({
             <div className={styles.columns}>
               <Select
                 aria-label={copy(
-                  `第 ${n} 项专家`,
+                  `第 ${n} 项智能体`,
                   `Expert for assignment ${n}`,
                 )}
                 placeholder={copy(
-                  "选择已启用的专家",
-                  "Select an enabled expert",
+                  "选择已启用的智能体",
+                  "Select an enabled agent",
                 )}
                 value={item.expert_id || undefined}
                 options={expertChoices}
@@ -318,7 +318,7 @@ function AssignmentFields({
                 `Instructions for assignment ${n}`,
               )}
               placeholder={copy(
-                "说明这位专家要做什么",
+                "说明这位智能体要做什么",
                 "Describe what this expert should do",
               )}
               rows={2}
@@ -460,8 +460,8 @@ function NewPlan({
         disabled={action.busy}
       >
         {copy(
-          "生成时参考最近的 Chief 对话",
-          "Include recent Chief conversation when generating",
+          "生成时参考最近的助理对话",
+          "Include recent assistant conversation when generating",
         )}
       </Checkbox>
       <Space wrap>
@@ -814,7 +814,7 @@ function SelectedPlan({
       )}
       <Modal
         open={approval !== null && editable}
-        title={copy("确认 Chief 分工", "Confirm Chief assignments")}
+        title={copy("确认助理分工", "Confirm assistant assignments")}
         okText={copy("确认派单", "Confirm dispatch")}
         cancelText={copy("取消", "Cancel")}
         confirmLoading={action.busy}
@@ -832,7 +832,7 @@ function SelectedPlan({
         }}
       >
         {copy(
-          `把 v${approval} 的 ${plan.assignments.length} 项分工派到当前项目的讨论串。确认后专家将开始执行。`,
+          `把 v${approval} 的 ${plan.assignments.length} 项分工派到当前项目的讨论串。确认后智能体将开始执行。`,
           `Dispatch the ${plan.assignments.length} assignments in v${approval} to a discussion in this project. Experts will then run those tasks.`,
         )}
       </Modal>
@@ -912,7 +912,7 @@ function PlansForProject({
     <section className={styles.panel}>
       <div className={styles.row}>
         <Typography.Title level={4}>
-          {copy("Chief 分工", "Chief assignments")}
+          {copy("助理分工", "assistant assignments")}
         </Typography.Title>
         {role === "owner" && (
           <Button
@@ -941,7 +941,7 @@ function PlansForProject({
           showIcon
           type="warning"
           message={copy(
-            "部分项目资料或专家暂不可用。",
+            "部分项目资料或智能体暂不可用。",
             "Some project sources or experts are unavailable.",
           )}
           action={
@@ -955,7 +955,7 @@ function PlansForProject({
           showIcon
           type="info"
           message={copy(
-            "新建分工前，请先在群聊启用一位专家。",
+            "新建分工前，请先在群聊启用一位智能体。",
             "Enable an expert in the group before drafting.",
           )}
         />

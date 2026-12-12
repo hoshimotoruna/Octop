@@ -83,7 +83,7 @@ function chiefStep(step, index, pool) {
   const row = create("div", undefined, "message");
   const expert = create("select");
   expert.dataset.field = "expert";
-  expert.append(new Option("请选择已启用专家", ""));
+  expert.append(new Option("请选择已启用智能体", ""));
   const ids = new Set(enabled);
   if (step.expert_id) ids.add(step.expert_id);
   for (const id of ids) expert.append(new Option(labels.get(id) || id, id, false, id === step.expert_id));
@@ -122,7 +122,7 @@ function chiefStep(step, index, pool) {
     markChiefDirty();
   });
   row.append(
-    chiefOptionLabel(index, "专家", expert),
+    chiefOptionLabel(index, "智能体", expert),
     chiefOptionLabel(index, "任务说明", instruction),
     chiefOptionLabel(index, "本项资料", sources),
     chiefOptionLabel(index, "交付格式", delivery),
@@ -232,7 +232,7 @@ async function submitChief(mode) {
       const goal = el("chief-edit-goal").value.trim();
       const steps = collectChiefSteps();
       if (!goal || steps.some((item) => !item.expert_id || !item.instruction)) {
-        throw new Error("请填写目标，并为每项分工选择专家和任务说明。");
+        throw new Error("请填写目标，并为每项分工选择智能体和任务说明。");
       }
       body = { goal, assignments: steps };
       url += "/plans";
@@ -247,7 +247,7 @@ async function submitChief(mode) {
     chiefBusy = locked = true;
     refreshChiefControls();
     for (const button of newActions) button.disabled = true;
-    if (generate) status.textContent = "Chief 正在拟定分工…";
+    if (generate) status.textContent = "助理正在拟定分工…";
     const plan = await request(url, method, body);
     if (!plan || revision !== identity || selection !== chiefSelection) return;
     drawChiefPlan(plan);

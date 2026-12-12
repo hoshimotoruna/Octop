@@ -81,7 +81,7 @@ def test_explicit_revision_confirmation_is_atomic_and_idempotent(project):
     assert issued["status"] == "dispatched" and issued["confirmed_by"] == "1"
     assert len(issued["tasks"]) == 2
     assert [m["body"] for m in store.discussion(active, "1", issued["thread_id"])] == [
-        "Chief 分工：新版目标",
+        "助理分工：新版目标",
         "@ops approved A",
         "@ops approved B",
     ]
@@ -173,11 +173,11 @@ def chief_browser(client, password, project, source):
             page.goto(url)
             page.evaluate("(token) => sessionStorage.setItem('auth_token', token)", token)
             page.reload()
-            page.get_by_text("Chief 分工", exact=True).click()
+            page.get_by_text("助理分工", exact=True).click()
             page.get_by_label("分工目标", exact=True).fill("浏览器检查分工")
-            page.get_by_label("Chief 可用资料", exact=False).select_option([source])
+            page.get_by_label("助理可用资料", exact=False).select_option([source])
             page.get_by_role("button", name="生成分工草稿").click()
-            expect(page.get_by_role("region", name="Chief 草稿详情")).to_be_visible(timeout=15000)
+            expect(page.get_by_role("region", name="助理草稿详情")).to_be_visible(timeout=15000)
             expect(page.get_by_role("status")).to_contain_text("尚未执行")
             assert (
                 detail(client, login(client, "wb-owner", password), API + "/" + project + "/tasks")[

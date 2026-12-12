@@ -252,7 +252,7 @@ describe("native phased goals", () => {
     ).toBeDisabled();
     const activeStage = within(screen.getByRole("article", { name: "阶段 1" }));
     expect(
-      activeStage.getByRole("link", { name: "查看 Chief 草稿" }),
+      activeStage.getByRole("link", { name: "查看助理草稿" }),
     ).toHaveAttribute("href", "/projects?project=alpha&view=plans&plan=p1");
     expect(activeStage.getByRole("link", { name: "原讨论串" })).toHaveAttribute(
       "href",

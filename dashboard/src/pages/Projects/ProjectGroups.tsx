@@ -2,10 +2,12 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Empty,
   Form,
   Input,
   Modal,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -37,6 +39,12 @@ type Group = Project & {
   project_agents?: { id: string; name: string }[];
 };
 type Expert = { id: string; label: { zh?: string; en?: string } };
+type PresetCard = {
+  id: string;
+  label: Record<"zh" | "en", string>;
+  description: Record<"zh" | "en", string>;
+};
+type TeamPreset = PresetCard & { roles: PresetCard[] };
 const viewParams = {
   tasks: "task",
   assets: "artifact",
@@ -140,6 +148,14 @@ function errorMessage(error: unknown, local: Localize, fallback?: string) {
       return local(
         "找不到这个 Octop 用户，或账号已停用。",
         "This Octop user is missing or disabled.",
+      );
+    if (
+      error.message === "preset_not_found" ||
+      error.message === "preset_roles_invalid"
+    )
+      return local(
+        "预设团队或所选角色已变更，请刷新后重新选择。",
+        "The preset or selected roles changed. Refresh and choose them again.",
       );
     if (error.message === "expert_not_found")
       return local(
@@ -485,7 +501,7 @@ function Conversation({
                 missingExpert
                   ? local(
                       "先选一位已启用智能体再发送，或移除已选资料。",
-                      "Select an enabled expert before sending, or remove the sources.",
+                      "Select an enabled agent before sending, or remove the sources.",
                     )
                   : local(
                       "这是可编辑草稿，不会自动发送。",
@@ -928,7 +944,7 @@ function ActiveGroup({
         <Space size={[8, 8]} wrap>
           {groupData.role === "owner" && (
             <Link to={"/projects/chief?project=" + encodeURIComponent(project)}>
-              {local("Chief 对话", "Chief conversation")}
+              {local("助理", "Assistant")}
             </Link>
           )}
           <a href={publicUrl("/workspace") + "?" + legacySearch.toString()}>
@@ -1045,7 +1061,7 @@ function ActiveGroup({
           },
           {
             key: "sessions",
-            label: local("专家会话", "Expert sessions"),
+            label: local("智能体会话", "Agent sessions"),
             children:
               view === "sessions" ? (
                 <ProjectSessions
@@ -1064,7 +1080,7 @@ function ActiveGroup({
           },
           {
             key: "plans",
-            label: local("Chief 分工", "Chief plans"),
+            label: local("助理分工", "Assistant plans"),
             children:
               view === "plans" ? (
                 <ProjectPlans
@@ -1108,13 +1124,38 @@ export default function ProjectGroups() {
       ? (selectedView as keyof typeof viewParams)
       : "discussion";
   const creating = search.get("new") === "1";
-  const [name, setName] = useState("");
+  const [name, setName] = useState<string | null>(null);
   const [initialExperts, setInitialExperts] = useState<string[]>([]);
+  const [mode, setMode] = useState<"custom" | "preset">("custom");
+  const [presetId, setPresetId] = useState<string>();
+  const [presetRoles, setPresetRoles] = useState<string[]>();
+  const [presetVersion, setPresetVersion] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
   const [version, setVersion] = useState(0);
   const groups = useRead<Project[]>(base, version);
   const catalog = useRead<Expert[]>(creating ? "/experts" : null);
+  const presets = useRead<TeamPreset[]>(
+    creating && mode === "preset" ? "/project-workbench/team-presets" : null,
+    presetVersion,
+  );
+  const preset =
+    presets.data?.find((item) => item.id === presetId) ?? presets.data?.[0];
+  const groupName =
+    name ?? (mode === "preset" ? preset?.label[locale] ?? "" : "");
+  const roleIds = (preset?.roles ?? [])
+    .map((role) => role.id)
+    .filter((id) => presetRoles === undefined || presetRoles.includes(id));
+  const validPreset =
+    mode === "custom" || Boolean(preset && roleIds.length && !presets.error);
+  const resetCreate = () => {
+    setName(null);
+    setInitialExperts([]);
+    setMode("custom");
+    setPresetId(undefined);
+    setPresetRoles(undefined);
+    setError(undefined);
+  };
   const pending = useRef(false);
   const action = useAction();
   const project = explicit;
@@ -1125,9 +1166,7 @@ export default function ProjectGroups() {
     setSearch(next);
   };
   const openCreate = () => {
-    setName("");
-    setInitialExperts([]);
-    setError(undefined);
+    resetCreate();
     setSearch((prev) => {
       const next = new URLSearchParams(prev);
       next.set("new", "1");
@@ -1136,9 +1175,7 @@ export default function ProjectGroups() {
   };
   const cancelCreate = () => {
     if (pending.current) return;
-    setName("");
-    setInitialExperts([]);
-    setError(undefined);
+    resetCreate();
     setSearch((prev) => {
       const next = new URLSearchParams(prev);
       next.delete("new");
@@ -1147,7 +1184,22 @@ export default function ProjectGroups() {
   };
   const create = async () => {
     const signal = action.current?.signal;
-    if (!signal || signal.aborted || pending.current || !name.trim()) return;
+    if (
+      !signal ||
+      signal.aborted ||
+      pending.current ||
+      !groupName.trim() ||
+      !validPreset
+    )
+      return;
+    const selection =
+      mode === "preset" && preset
+        ? {
+            preset_id: preset.id,
+            preset_role_ids: roleIds,
+            preset_locale: locale,
+          }
+        : {};
     pending.current = true;
     setSubmitting(true);
     setError(undefined);
@@ -1155,12 +1207,11 @@ export default function ProjectGroups() {
       const created = await write<Project>(
         base,
         "POST",
-        { name: name.trim(), expert_ids: initialExperts },
+        { name: groupName.trim(), expert_ids: initialExperts, ...selection },
         signal,
       );
       if (signal.aborted) return;
-      setName("");
-      setInitialExperts([]);
+      resetCreate();
       setVersion((value) => value + 1);
       select(created.id);
     } catch (failure) {
@@ -1270,6 +1321,107 @@ export default function ProjectGroups() {
           <Spin />
         ) : (
           <Form layout="vertical" onFinish={() => void create()}>
+            <Segmented
+              className={styles.createMode}
+              block
+              aria-label={local("建群方式", "Group creation mode")}
+              disabled={submitting}
+              value={mode}
+              options={[
+                { value: "custom", label: local("自定义群聊", "Custom group") },
+                {
+                  value: "preset",
+                  label: local("预设智能体团队", "Preset agent team"),
+                },
+              ]}
+              onChange={(value) => {
+                setMode(value === "preset" ? "preset" : "custom");
+                setError(undefined);
+              }}
+            />
+            {mode === "preset" && (
+              <section
+                className={styles.presetPicker}
+                aria-label={local("选择团队", "Choose a team")}
+              >
+                {!presets.data && !presets.error && <Spin size="small" />}
+                {Boolean(presets.error) && (
+                  <Alert
+                    showIcon
+                    type="error"
+                    message={local(
+                      "暂时无法打开系统预设。",
+                      "System presets are unavailable.",
+                    )}
+                    action={
+                      <Button
+                        size="small"
+                        onClick={() => setPresetVersion((value) => value + 1)}
+                      >
+                        {local("重试", "Retry")}
+                      </Button>
+                    }
+                  />
+                )}
+                {presets.data?.length === 0 && !presets.error && (
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={local("暂无系统预设。", "No system presets.")}
+                  />
+                )}
+                {preset && !presets.error && (
+                  <>
+                    {presets.data && presets.data.length > 1 && (
+                      <Select
+                        aria-label={local("团队模板", "Team template")}
+                        value={preset.id}
+                        disabled={submitting}
+                        options={presets.data.map((item) => ({
+                          value: item.id,
+                          label: item.label[locale],
+                        }))}
+                        onChange={(id) => {
+                          setPresetId(id);
+                          setPresetRoles(undefined);
+                        }}
+                      />
+                    )}
+                    <Card size="small" title={preset.label[locale]}>
+                      <Typography.Paragraph type="secondary">
+                        {preset.description[locale]}
+                      </Typography.Paragraph>
+                      <div className={styles.presetRoles}>
+                        {preset.roles.map((role) => (
+                          <div key={role.id} className={styles.presetRole}>
+                            <Checkbox
+                              checked={roleIds.includes(role.id)}
+                              disabled={submitting}
+                              onChange={(event) => {
+                                const next = event.target.checked
+                                  ? [...roleIds, role.id]
+                                  : roleIds.filter((id) => id !== role.id);
+                                setPresetRoles(next);
+                              }}
+                            >
+                              {role.label[locale]}
+                            </Checkbox>
+                            <Typography.Text type="secondary">
+                              {role.description[locale]}
+                            </Typography.Text>
+                          </div>
+                        ))}
+                      </div>
+                      <Typography.Text type="secondary">
+                        {local(
+                          "至少保留一个预设角色。创建时只加入名单，不启动任务或接入外部数据。",
+                          "Keep at least one preset role. Creating the group adds members only; it runs no tasks and connects no external data.",
+                        )}
+                      </Typography.Text>
+                    </Card>
+                  </>
+                )}
+              </section>
+            )}
             <Form.Item
               label={local("群聊名称", "Group name")}
               htmlFor="native-project-name"
@@ -1278,14 +1430,21 @@ export default function ProjectGroups() {
               <Input
                 autoFocus
                 id="native-project-name"
-                value={name}
+                value={groupName}
                 disabled={submitting || Boolean(groups.error)}
                 onChange={(event) => setName(event.target.value)}
                 maxLength={120}
               />
             </Form.Item>
             <Form.Item
-              label={local("群聊智能体（可选）", "Group agents (optional)")}
+              label={
+                mode === "preset"
+                  ? local(
+                      "另外添加目录智能体（可选）",
+                      "Add more catalog agents (optional)",
+                    )
+                  : local("群聊智能体（可选）", "Group agents (optional)")
+              }
             >
               <Select
                 mode="multiple"
@@ -1333,7 +1492,7 @@ export default function ProjectGroups() {
               <Button
                 type="primary"
                 htmlType="submit"
-                disabled={!name.trim() || !groups.data}
+                disabled={!groupName.trim() || !groups.data || !validPreset}
                 loading={submitting}
               >
                 {local("创建群聊", "Create group chat")}

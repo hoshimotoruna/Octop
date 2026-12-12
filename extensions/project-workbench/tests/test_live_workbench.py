@@ -370,6 +370,23 @@ def test_live_workbench(tmp_path):
                 404,
             )
             assert [p["name"] for p in detail(client, a, API)] == ["Before extension upgrade"]
+            preset_url = "/api/project-workbench/team-presets"
+            expect_status(client.get(preset_url), 401)
+            (preset,) = detail(client, a, preset_url)
+            assert [role["id"] for role in preset["roles"]] == ["market", "competitors", "margin"]
+            assert all("instructions" not in role for role in preset["roles"])
+            for body, expected in (
+                ({"preset_id": "missing"}, 404),
+                ({"preset_id": preset["id"], "preset_role_ids": []}, 422),
+                ({"preset_id": preset["id"], "preset_role_ids": ["unknown"]}, 422),
+                ({"preset_role_ids": ["market"]}, 422),
+                ({"preset_id": preset["id"], "expert_ids": ["unlisted"]}, 404),
+            ):
+                expect_status(
+                    client.post(API, headers=a, json={"name": "Rejected team", **body}),
+                    expected,
+                )
+            assert [p["name"] for p in detail(client, a, API)] == ["Before extension upgrade"]
             a_path = API + "/" + create_project(client, a, "project A")
             b_path = API + "/" + create_project(client, b, "project B")
             assert [p["name"] for p in detail(client, b, API)] == ["project B"]
@@ -429,6 +446,26 @@ def test_live_workbench(tmp_path):
                 expect_status(client.put(batch_path, headers=a, json={"expert_ids": roster}), 204)
             assert detail(client, a, a_path)["expert_ids"] == sorted({EXPERT, "tencent-cvm-ops"})
             assert detail(client, b, b_path)["expert_ids"] == []
+
+            project = expect_status(
+                client.post(
+                    API,
+                    headers=a,
+                    json={"name": "All roles", "preset_id": preset["id"], "preset_locale": "en"},
+                ),
+                201,
+            )
+            preset_path = API + "/" + project["id"]
+            preset_group = detail(client, a, preset_path)
+            assert {role["name"] for role in preset_group["project_agents"]} == {
+                "Market analyst",
+                "Competitor researcher",
+                "Margin analyst",
+            }
+            assert detail(client, a, preset_path + "/tasks")["items"] == []
+            expect_status(client.get(preset_path, headers=b), 404)
+            agent_id = preset_group["project_agents"][0]["id"]
+            expect_status(client.post(tb, headers=b, json={"body": f"@{agent_id} not yours"}), 422)
 
             new_agent = {
                 "name": "项目资料员",

@@ -233,7 +233,7 @@ class ChiefStore:
         plan = row["id"]
         assignments = [Assignment.model_validate(task) for task in json.loads(row["assignments"])]
         self._validate(db, project, json.loads(row["sources"]), assignments, available)
-        thread_id = self.store._create_message(db, project, user_id, "Chief 分工：" + row["goal"])[
+        thread_id = self.store._create_message(db, project, user_id, "助理分工：" + row["goal"])[
             "thread_id"
         ]
         for position, task in enumerate(assignments):

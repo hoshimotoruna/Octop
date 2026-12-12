@@ -28,7 +28,7 @@ async function loadExpertSessions() {
       item.append(button);
       return item;
     });
-    el("session-list").replaceChildren(...(items.length ? items : [create("li", "该项目还没有专家会话。")]));
+    el("session-list").replaceChildren(...(items.length ? items : [create("li", "该项目还没有智能体会话。")]));
   } catch (error) {
     if (revision === identity) status.textContent = error.message;
   }
@@ -60,7 +60,7 @@ async function showExpertSession(id) {
       }
     });
     const list = create("ul");
-    list.setAttribute("aria-label", "专家会话任务");
+    list.setAttribute("aria-label", "智能体会话任务");
     for (const entry of data.entries) {
       const row = create("li", undefined, "message");
       const link = create("button", "查看此任务");
