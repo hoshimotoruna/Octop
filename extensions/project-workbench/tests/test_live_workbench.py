@@ -430,6 +430,37 @@ def test_live_workbench(tmp_path):
             assert detail(client, a, a_path)["expert_ids"] == sorted({EXPERT, "tencent-cvm-ops"})
             assert detail(client, b, b_path)["expert_ids"] == []
 
+            new_agent = {
+                "name": "项目资料员",
+                "instructions": "ROLE-CHECK-A-ONLY：整理项目里指定的资料。",
+            }
+            expect_status(client.post(a_path + "/agents", headers=b, json=new_agent), 403)
+            expect_status(client.post(a_path + "/agents", headers=outsider, json=new_agent), 404)
+            created_agent = expect_status(
+                client.post(a_path + "/agents", headers=a, json=new_agent), 201
+            )
+            same = expect_status(client.post(a_path + "/agents", headers=a, json=new_agent), 201)
+            assert same == created_agent
+            expect_status(
+                client.post(
+                    a_path + "/agents", headers=a, json={**new_agent, "instructions": "different"}
+                ),
+                409,
+            )
+            assert detail(client, b, a_path)["project_agents"] == [created_agent]
+            assert detail(client, b, b_path)["project_agents"] == []
+            custom_id = created_agent["id"]
+            assert custom_id in detail(client, b, a_path)["expert_ids"]
+            assert detail(client, a, a_path + "/tasks")["items"] == []
+            expect_status(
+                client.put(b_path + "/experts/batch", headers=b, json={"expert_ids": [custom_id]}),
+                404,
+            )
+            expect_status(
+                client.post(tb, headers=b, json={"body": f"@{custom_id} other project"}),
+                422,
+            )
+
             for path, owner in [(a_path, a), (b_path, b)]:
                 expect_status(
                     client.put(path + "/experts", headers=owner, json={"expert_id": EXPERT}), 204
@@ -470,6 +501,13 @@ def test_live_workbench(tmp_path):
                 context = json.dumps(call)
                 assert f"{letter}-only-discussion" in context
                 assert f"{other}-only-" not in context
+            custom = post(client, b, ta, f"@{custom_id} summarize project sources")
+            custom_task = a_path + "/tasks/" + custom["task_id"]
+            wait_for(lambda: detail(client, b, custom_task)["status"] == "succeeded")
+            assert calls[-1]["instruction"] == "summarize project sources"
+            assert "ROLE-CHECK-A-ONLY" in calls[-1]["system"]
+            assert calls[-1]["tools"] is None
+            assert "B-only-" not in json.dumps(calls[-1])
             failure = post(client, b, ta, f"@{EXPERT} simulate failure")
             card = wait_for(lambda: task_status(client, b, ta, "failed"))
             assert card["error"] == "execution_failed" and card["result"] is None
@@ -526,6 +564,8 @@ def test_live_workbench(tmp_path):
             a = login(client, "wb-owner", password)
             b = login(client, "wb-member", password)
             assert detail(client, a, a_path)["members"][1]["username"] == "wb-member"
+            assert detail(client, a, a_path)["project_agents"] == [created_agent]
+            assert detail(client, a, custom_task)["status"] == "succeeded"
             assert detail(client, b, b_path)["brief"] == "B-only-material"
             assert detail(client, b, failed_path)["status"] == "failed"
             assert len(detail(client, b, failed_path)["runs"]) == 2
@@ -815,6 +855,30 @@ def test_real_model(tmp_path, request, cutover):
         assert complete["status"] == "completed"
         assert complete["stages"][0]["evidence"][0]["artifact_id"] == output["id"]
 
+        role_marker = "PROJECT-ONLY-ROLE-77"
+        agent = expect_status(
+            client.post(
+                project_url + "/agents",
+                headers=a,
+                json={
+                    "name": "Real analyst",
+                    "instructions": f"{role_marker}: summarize project notes.",
+                },
+            ),
+            201,
+        )
+        assert len(calls) == 6
+        sent = post(client, b, cases[0][0], "@" + agent["id"] + " Give a short answer.")
+        answered = wait_for(lambda: task_status(client, b, cases[0][0], "succeeded"), timeout=85)
+        assert answered["task_id"] == sent["task_id"]
+        assert (
+            answered["result"] == calls[-1]["response"]["choices"][0]["message"]["content"].strip()
+        )
+        request_input = calls[-1]["input"]
+        assert role_marker in request_input["messages"][0]["content"]
+        assert markers[1] not in json.dumps(request_input) and not request_input.get("tools")
+        cases.append((cases[0][0], sent["id"], answered["result"]))
+
         backup_command = [sys.executable, "-m", "octop.workbench.backup"]
         subprocess.run(backup_command + ["create", "--output", str(snapshot)], env=env, check=True)
         subprocess.run(backup_command + ["check", str(snapshot), "--require-idle"], check=True)
@@ -845,6 +909,7 @@ def test_real_model(tmp_path, request, cutover):
                 for message in detail(client, b, discussion)
             )
         assert all(message["id"] != later["id"] for message in detail(client, b, first_thread))
+        assert detail(client, b, project_url)["project_agents"] == [agent]
         assert detail(client, a, goal_url) == complete
         assert detail(client, b, goal_url) == {**complete, "can_manage": False}
         recovered = detail(client, b, project_url + "/artifacts")
@@ -888,3 +953,11 @@ def test_real_model(tmp_path, request, cutover):
                 == complete
             )
             assert len(after_calls) == 1
+            follow = post(client, b, cases[0][0], "@" + agent["id"] + " Continue in one sentence.")
+            written = wait_for(lambda: task_status(client, b, cases[0][0], "succeeded"), timeout=85)
+            assert written["task_id"] == follow["task_id"]
+            assert len(after_calls) == 2
+            assert role_marker in after_calls[-1]["input"]["messages"][0]["content"]
+            context = json.loads(after_calls[-1]["input"]["messages"][-1]["content"])
+            assert context["expert_session"][-1]["answer"] == answered["result"]
+            assert markers[1] not in json.dumps(after_calls[-1]["input"])

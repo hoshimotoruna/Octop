@@ -191,6 +191,10 @@ function drawGroup(group) {
   el("members").textContent =
     "成员：" + group.members.map((m) => m.username + (m.role === "owner" ? "（管理员）" : "")).join("、");
   enabled = group.expert_ids;
+  for (const id of labels.keys()) {
+    if (id.startsWith("project-agent-")) labels.delete(id);
+  }
+  for (const item of group.project_agents || []) labels.set(item.id, item.name);
   el("enabled").textContent = "已启用专家：" + (enabled.map((id) => labels.get(id) || id).join("、") || "暂无");
   el("brief-display").textContent = group.brief || "暂无共享资料。";
   el("brief").value = group.brief;

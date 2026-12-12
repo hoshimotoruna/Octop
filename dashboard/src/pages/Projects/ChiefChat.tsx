@@ -136,7 +136,10 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
     void Promise.allSettled([
       get<ProjectFile[]>(prefix + "/files"),
       get<Artifact[]>(prefix + "/artifacts"),
-      get<{ expert_ids: string[] }>(prefix),
+      get<{
+        expert_ids: string[];
+        project_agents?: { id: string; name: string }[];
+      }>(prefix),
       get<Expert[]>("/experts"),
       get<PlanSummary[]>(prefix + plansPath),
     ]).then(([files, artifacts, project, catalog, saved]) => {
@@ -167,6 +170,11 @@ function ChiefConversation({ id, copy }: { id: string; copy: Copy }) {
           ? catalog.value.map((item) => [item.id, item.name])
           : [],
       );
+      if (project.status === "fulfilled") {
+        for (const item of project.value.project_agents ?? []) {
+          names.set(item.id, item.name);
+        }
+      }
       setExperts(
         project.status === "fulfilled"
           ? project.value.expert_ids.map((value) => ({

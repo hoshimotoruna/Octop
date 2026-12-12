@@ -17,7 +17,7 @@ from .store import ASSET_SCHEMA, CHIEF_SCHEMA, GOAL_SCHEMA, SCHEMA, ProjectStore
 DATABASE_ENV = "OCTOP_WORKBENCH_DATABASE_URL"
 PG_SCHEMA = "octop_project_workbench"
 _LOCK = 730209185927401323
-_VERSION = 1
+_VERSION = 2
 _SQLITE_DDL = SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA + GOAL_SCHEMA
 _TABLE = re.compile(r"CREATE TABLE IF NOT EXISTS ([a-z_]+) \(")
 # Dependency order for copying immutable IDs, self-referencing roots and retry chains.
@@ -90,12 +90,21 @@ def prepare_schema(db, *, allow_create: bool) -> str | None:
             f"""SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = '{PG_SCHEMA}'"""
         ).fetchall()
     }
-    if found != {*TABLES, "workbench_schema"}:
+    tables = {*TABLES, "workbench_schema"}
+    if found not in (tables, tables - {"project_agents"}):
         raise WorkbenchDatabaseError("PostgreSQL workbench schema has an unexpected table layout")
     row = db.execute(
         "SELECT version, source_digest FROM workbench_schema WHERE singleton"
     ).fetchone()
-    if row is None or row[0] != _VERSION:
+    if row and row[0] == 1 and found == tables - {"project_agents"}:
+        ddl = next(
+            stmt
+            for stmt in _PG_DDL.split(";")
+            if stmt.lstrip().startswith("CREATE TABLE project_agents (")
+        )
+        db.execute(ddl)
+        db.execute("UPDATE workbench_schema SET version = %s WHERE singleton", (_VERSION,))
+    elif row is None or row[0] != _VERSION or found != tables:
         raise WorkbenchDatabaseError("Unsupported PostgreSQL workbench schema version")
     return row[1]
 
@@ -119,7 +128,7 @@ class PostgresProjectStore(ProjectStore):
                         raise WorkbenchDatabaseError(
                             "SQLite workbench exists; run offline migration before enabling PostgreSQL"
                         )
-                    _, actual = sqlite_manifest(self.path)
+                    _, actual = sqlite_manifest(self.path, allow_prior_snapshot=True)
                     if digest != actual:
                         raise WorkbenchDatabaseError(
                             "SQLite no longer matches the migrated snapshot; PostgreSQL was not enabled"

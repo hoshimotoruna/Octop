@@ -17,7 +17,8 @@ from test_chief_conversation import chief_model_fixture
 from test_live_workbench import API, expect_status, login, octop_process
 
 
-def test_native_project_sidebar_and_chief(tmp_path):
+@pytest.mark.parametrize("database", ["sqlite", "postgres"])
+def test_native_project_sidebar_and_chief(tmp_path, request, database):
     if os.environ.get("WORKBENCH_BROWSER") != "1":
         pytest.skip("Set WORKBENCH_BROWSER=1 and build the Octop dashboard")
     with closing(socket.socket()) as sock:
@@ -28,13 +29,18 @@ def test_native_project_sidebar_and_chief(tmp_path):
     password = "Workbench9" + secrets.token_hex(12)
     env = {
         **{
-            key: value for key, value in os.environ.items() if not key.startswith("OCTOP_DATABASE_")
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("OCTOP_DATABASE_") and key != "OCTOP_WORKBENCH_DATABASE_URL"
         },
         "OCTOP_HOME": str(home),
         "OCTOP_ADMIN_PASSWORD": password,
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
     }
+    if database == "postgres":
+        base, _ = request.getfixturevalue("postgres_cluster")
+        env["OCTOP_WORKBENCH_DATABASE_URL"] = base + "/workbench_test"
     subprocess.run(
         [sys.executable, "-m", "octop", "init", "--yes", "--admin-username", "wb-owner"],
         env=env,
@@ -142,6 +148,13 @@ def test_native_project_sidebar_and_chief(tmp_path):
             owner.get_by_role("textbox", name="Octop 用户名").fill("wb-member")
             owner.get_by_role("button", name="添加成员", exact=True).click()
             expect(owner.get_by_text("wb-member", exact=True)).to_be_visible()
+            owner.get_by_role("button", name="创建智能体", exact=True).click()
+            modal = owner.get_by_role("dialog", name="创建群聊智能体")
+            modal.get_by_role("textbox", name="智能体名称").fill("群资料员")
+            modal.get_by_role("textbox", name="工作说明").fill("只整理当前项目指定的资料")
+            modal.get_by_role("button", name="创建并加入群聊").click()
+            expect(modal).not_to_be_visible()
+            expect(roster).to_contain_text("群资料员")
             owner.locator('[data-nav-key="project-groups"]').get_by_role(
                 "button", name="新建群聊"
             ).click()
@@ -166,6 +179,8 @@ def test_native_project_sidebar_and_chief(tmp_path):
 
             member = sign_in(client, "wb-member")
             member.goto(discussion_url)
+            expect(member.get_by_role("button", name="创建智能体", exact=True)).to_have_count(0)
+            expect(member.get_by_text("群资料员", exact=True)).to_be_visible()
             member.get_by_role("textbox", name="消息").fill(f"@ops-engineer {secret_message}")
             member.get_by_role("button", name="发送", exact=True).click()
             owner.bring_to_front()

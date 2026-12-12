@@ -24,14 +24,19 @@ from .postgres import (
     prepare_schema,
 )
 
-_WORKBENCH_SQLITE_VERSION = 2
+_WORKBENCH_SQLITE_VERSION = 3
 _BATCH = 16
 
 
-def _check_source(db: sqlite3.Connection) -> None:
+def _check_source(db: sqlite3.Connection, *, allow_prior_snapshot: bool = False) -> tuple[str, ...]:
     if _validate(db):
         raise WorkbenchDatabaseError("Finish or cancel all queued/running workbench runs first")
-    if db.execute("PRAGMA user_version").fetchone()[0] != _WORKBENCH_SQLITE_VERSION:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    expected = TABLES
+    if version == 2 and allow_prior_snapshot:
+        # An already-cut-over instance may keep the unchanged SQLite source in place.
+        expected = tuple(table for table in TABLES if table != "project_agents")
+    elif version != _WORKBENCH_SQLITE_VERSION:
         raise WorkbenchDatabaseError("Start the current SQLite workbench once before migrating")
     tables = {
         row[0]
@@ -39,8 +44,9 @@ def _check_source(db: sqlite3.Connection) -> None:
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'"
         )
     }
-    if tables != set(TABLES):
+    if tables != set(expected):
         raise WorkbenchDatabaseError("SQLite schema is not the current workbench table layout")
+    return expected
 
 
 def _ordered_sqlite(db: sqlite3.Connection, table: str):
@@ -83,11 +89,11 @@ def _digest(manifest: dict) -> str:
     return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("ascii")).hexdigest()
 
 
-def sqlite_manifest(path: Path) -> tuple[dict, str]:
+def sqlite_manifest(path: Path, *, allow_prior_snapshot: bool = False) -> tuple[dict, str]:
     with closing(_read_only(path)) as db:
         db.execute("BEGIN")
-        _check_source(db)
-        manifest = {table: _manifest(_ordered_sqlite(db, table)) for table in TABLES}
+        tables = _check_source(db, allow_prior_snapshot=allow_prior_snapshot)
+        manifest = {table: _manifest(_ordered_sqlite(db, table)) for table in tables}
     return manifest, _digest(manifest)
 
 

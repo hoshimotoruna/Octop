@@ -23,6 +23,7 @@ from .store import (
     ExpertNotEnabled,
     InstructionRequired,
     OwnerRequired,
+    ProjectAgentNameConflict,
     ProjectNotFound,
     ProjectStore,
     RequestConflict,
@@ -51,6 +52,21 @@ class ExpertInput(BaseModel):
 
 class ExpertBatchInput(BaseModel):
     expert_ids: list[ExpertId] = Field(min_length=1, max_length=MAX_ROSTER_BATCH)
+
+
+class ProjectAgentInput(BaseModel):
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$"
+        ),
+    ]
+    instructions: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=4000, pattern=r"^[^\x00]+$"
+        ),
+    ]
 
 
 class ReviewInput(BaseModel):
@@ -151,6 +167,7 @@ class WorkbenchExtension:
 
         for exception, code, status in (
             (ProjectNotFound, "not_found", 404),
+            (ProjectAgentNameConflict, "agent_name_conflict", 409),
             (OwnerRequired, "owner_required", 403),
             (ExpertNotEnabled, "expert_not_enabled", 422),
             (InstructionRequired, "instruction_required", 422),
@@ -226,6 +243,12 @@ class WorkbenchExtension:
         def enable_expert_batch(project_id: str, body: ExpertBatchInput, user: User):
             store.project(project_id, str(user.id), owner_only=True)
             store.enable_experts(project_id, str(user.id), checked_experts(body.expert_ids))
+
+        @router.post("/projects/{project_id}/agents", status_code=201)
+        def create_project_agent(project_id: str, body: ProjectAgentInput, user: User):
+            return store.create_project_agent(
+                project_id, str(user.id), body.name, body.instructions
+            )
 
         @router.get("/projects/{project_id}/threads")
         def list_threads(project_id: str, user: User):
@@ -346,9 +369,16 @@ class WorkbenchExtension:
         def chief_plan(project_id: str, plan_id: str, user: User):
             return plans.get(project_id, str(user.id), plan_id)
 
+        def project_expert_ids(project_id: str, user_id: str) -> set[str]:
+            return set(catalog_experts(server)) | {
+                item["id"] for item in store.project_agents(project_id, user_id)
+            }
+
         @router.post("/projects/{project_id}/chief/plans", status_code=201)
         def create_plan(project_id: str, body: DraftInput, user: User):
-            return plans.create(project_id, str(user.id), body, set(catalog_experts(server)))
+            return plans.create(
+                project_id, str(user.id), body, project_expert_ids(project_id, str(user.id))
+            )
 
         @router.get("/projects/{project_id}/chief/conversation")
         def chief_conversation(project_id: str, user: User):
@@ -369,12 +399,22 @@ class WorkbenchExtension:
 
         @router.put("/projects/{project_id}/chief/plans/{plan_id}")
         def edit_plan(project_id: str, plan_id: str, body: EditInput, user: User):
-            return plans.edit(project_id, str(user.id), plan_id, body, set(catalog_experts(server)))
+            return plans.edit(
+                project_id,
+                str(user.id),
+                plan_id,
+                body,
+                project_expert_ids(project_id, str(user.id)),
+            )
 
         @router.post("/projects/{project_id}/chief/plans/{plan_id}/confirm")
         def confirm_plan(project_id: str, plan_id: str, body: RevisionInput, user: User):
             return plans.confirm(
-                project_id, str(user.id), plan_id, body.revision, set(catalog_experts(server))
+                project_id,
+                str(user.id),
+                plan_id,
+                body.revision,
+                project_expert_ids(project_id, str(user.id)),
             )
 
         @router.get("/projects/{project_id}/goals")
@@ -383,7 +423,9 @@ class WorkbenchExtension:
 
         @router.post("/projects/{project_id}/goals", status_code=201)
         def create_goal(project_id: str, body: GoalInput, user: User):
-            return goals.create(project_id, str(user.id), body, set(catalog_experts(server)))
+            return goals.create(
+                project_id, str(user.id), body, project_expert_ids(project_id, str(user.id))
+            )
 
         @router.get("/projects/{project_id}/goals/{goal_id}")
         def get_goal(project_id: str, goal_id: str, user: User):
@@ -391,12 +433,18 @@ class WorkbenchExtension:
 
         @router.post("/projects/{project_id}/goals/{goal_id}/start")
         def start_goal(project_id: str, goal_id: str, user: User):
-            return goals.start(project_id, str(user.id), goal_id, set(catalog_experts(server)))
+            return goals.start(
+                project_id, str(user.id), goal_id, project_expert_ids(project_id, str(user.id))
+            )
 
         @router.post("/projects/{project_id}/goals/{goal_id}/advance")
         def advance_goal(project_id: str, goal_id: str, body: AdvanceInput, user: User):
             return goals.advance(
-                project_id, str(user.id), goal_id, body.position, set(catalog_experts(server))
+                project_id,
+                str(user.id),
+                goal_id,
+                body.position,
+                project_expert_ids(project_id, str(user.id)),
             )
 
         @router.post("/projects/{project_id}/goals/{goal_id}/cancel")

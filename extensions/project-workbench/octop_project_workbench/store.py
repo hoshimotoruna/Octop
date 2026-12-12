@@ -20,7 +20,20 @@ from .assets import (
 )
 from .chief_schema import CHIEF_SCHEMA, GOAL_SCHEMA
 
-SCHEMA = """
+PROJECT_AGENT_PREFIX = "project-agent-"
+PROJECT_AGENTS_DDL = """
+CREATE TABLE IF NOT EXISTS project_agents (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    UNIQUE (project_id, name),
+    FOREIGN KEY (project_id, id) REFERENCES enabled_experts(project_id, expert_id)
+);
+"""
+
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -45,6 +58,9 @@ CREATE TABLE IF NOT EXISTS enabled_experts (
     expert_id TEXT NOT NULL,
     PRIMARY KEY (project_id, expert_id)
 );
+"""
+    + PROJECT_AGENTS_DDL
+    + """
 
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT NOT NULL,
@@ -120,6 +136,7 @@ CREATE TABLE IF NOT EXISTS session_tasks (
 );
 CREATE INDEX IF NOT EXISTS session_tasks_session ON session_tasks(session_id);
 """
+)
 
 # Keep the legacy task status/result columns in place for a lossless upgrade.
 # All new execution state comes exclusively from task_runs.
@@ -154,6 +171,10 @@ class ExpertNotEnabled(Exception):
 
 class RequestConflict(Exception):
     """The same request key was submitted with different content or destination."""
+
+
+class ProjectAgentNameConflict(Exception):
+    """The project already has an agent with this name and different instructions."""
 
 
 class InstructionRequired(Exception):
@@ -228,6 +249,8 @@ class ProjectStore:
                               AND s.thread_id = m.thread_id AND s.expert_id = t.expert_id"""
                 )
                 db.execute("PRAGMA user_version = 2")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+                db.execute("PRAGMA user_version = 3")
 
     @staticmethod
     def _visible(db: sqlite3.Connection, project_id: str, user_id: str) -> dict:
@@ -276,7 +299,7 @@ class ProjectStore:
         return {"id": project_id, "name": name, "role": "owner"}
 
     def group(self, project_id: str, user_id: str) -> dict:
-        with self.connection() as db:
+        with self.connection(snapshot=True) as db:
             project = self._visible(db, project_id, user_id)
             members = db.execute(
                 "SELECT user_id FROM members WHERE project_id = ? ORDER BY user_id",
@@ -286,6 +309,7 @@ class ProjectStore:
                 "SELECT expert_id FROM enabled_experts WHERE project_id = ? ORDER BY expert_id",
                 (project_id,),
             ).fetchall()
+            agents = self._project_agent_names(db, project_id)
             brief = db.execute(
                 "SELECT body FROM project_briefs WHERE project_id = ?", (project_id,)
             ).fetchone()
@@ -293,6 +317,7 @@ class ProjectStore:
             **project,
             "member_ids": [row["user_id"] for row in members],
             "expert_ids": [row["expert_id"] for row in experts],
+            "project_agents": agents,
             "brief": brief["body"] if brief else "",
         }
 
@@ -336,6 +361,51 @@ class ProjectStore:
 
     def enable_expert(self, project_id: str, user_id: str, expert_id: str) -> None:
         self.enable_experts(project_id, user_id, (expert_id,))
+
+    @staticmethod
+    def _project_agent_names(db: sqlite3.Connection, project_id: str) -> list[dict]:
+        return [
+            dict(row)
+            for row in db.execute(
+                "SELECT id, name FROM project_agents WHERE project_id = ? ORDER BY name, id",
+                (project_id,),
+            )
+        ]
+
+    def project_agents(self, project_id: str, user_id: str) -> list[dict]:
+        with self.connection(snapshot=True) as db:
+            self._visible(db, project_id, user_id)
+            return self._project_agent_names(db, project_id)
+
+    def create_project_agent(
+        self, project_id: str, user_id: str, name: str, instructions: str
+    ) -> dict:
+        with self.connection(write=True) as db:
+            self._owner(db, project_id, user_id)
+            previous = db.execute(
+                "SELECT id, instructions FROM project_agents WHERE project_id = ? AND name = ?",
+                (project_id, name),
+            ).fetchone()
+            if previous:
+                if previous["instructions"] != instructions:
+                    raise ProjectAgentNameConflict
+                return {"id": previous["id"], "name": name}
+            agent_id = PROJECT_AGENT_PREFIX + uuid4().hex
+            self._insert_experts(db, project_id, (agent_id,))
+            db.execute(
+                "INSERT INTO project_agents (id, project_id, name, instructions) VALUES (?, ?, ?, ?)",
+                (agent_id, project_id, name, instructions),
+            )
+            return {"id": agent_id, "name": name}
+
+    def project_agent(self, project_id: str, user_id: str, agent_id: str) -> dict | None:
+        with self.connection(snapshot=True) as db:
+            self._visible(db, project_id, user_id)
+            row = db.execute(
+                "SELECT id, name, instructions FROM project_agents WHERE project_id = ? AND id = ?",
+                (project_id, agent_id),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     @staticmethod
     def _new_run(

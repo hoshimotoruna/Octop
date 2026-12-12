@@ -34,6 +34,7 @@ type Project = { id: string; name: string; role: "owner" | "member" };
 type Group = Project & {
   members: { username: string; role: Project["role"] }[];
   expert_ids: string[];
+  project_agents?: { id: string; name: string }[];
 };
 type Expert = { id: string; label: { zh?: string; en?: string } };
 const viewParams = {
@@ -144,6 +145,11 @@ function errorMessage(error: unknown, local: Localize, fallback?: string) {
       return local(
         "选择的智能体中有不再可用的，请刷新后重选。",
         "At least one selected agent is no longer in the catalog. Refresh and try again.",
+      );
+    if (error.message === "agent_name_conflict")
+      return local(
+        "这个群里已有同名智能体，请换一个名称。",
+        "This group already has an agent with that name. Use a different name.",
       );
     if (error.message === "expert_not_enabled")
       return local(
@@ -626,25 +632,43 @@ function GroupSettings({
 }) {
   const [username, setUsername] = useState("");
   const [selectedExperts, setSelectedExperts] = useState<string[]>([]);
+  const [creatingAgent, setCreatingAgent] = useState(false);
+  const [agentName, setAgentName] = useState("");
+  const [agentInstructions, setAgentInstructions] = useState("");
   const [error, setError] = useState<unknown>();
-  const [working, setWorking] = useState<"members" | "experts">();
+  const [working, setWorking] = useState<
+    "members" | "experts" | "createAgent"
+  >();
   const pending = useRef(false);
   const action = useAction();
   const names = Object.fromEntries(
     experts.map((item) => [item.id, expertName(item, locale)]),
   );
-  const update = async (section: "members" | "experts", data: object) => {
+  const update = async (
+    section: "members" | "experts" | "createAgent",
+    data: object,
+  ) => {
     const signal = action.current?.signal;
     if (!signal || signal.aborted || pending.current) return;
     pending.current = true;
     setWorking(section);
     setError(undefined);
     try {
-      const endpoint = section === "experts" ? "/experts/batch" : "/members";
-      await write(projectPath(group.id) + endpoint, "PUT", data, signal);
+      const endpoint = {
+        members: "/members",
+        experts: "/experts/batch",
+        createAgent: "/agents",
+      }[section];
+      await write(
+        projectPath(group.id) + endpoint,
+        section === "createAgent" ? "POST" : "PUT",
+        data,
+        signal,
+      );
       if (signal.aborted) return;
       if (section === "members") setUsername("");
-      else setSelectedExperts([]);
+      if (section === "experts") setSelectedExperts([]);
+      if (section === "createAgent") setCreatingAgent(false);
       reload();
     } catch (failure) {
       if (!signal.aborted) setError(failure);
@@ -742,9 +766,101 @@ function GroupSettings({
               {local("添加智能体", "Add agents")}
             </Button>
           </div>
+          <div>
+            <Button
+              disabled={Boolean(working)}
+              onClick={() => {
+                setAgentName("");
+                setAgentInstructions("");
+                setError(undefined);
+                setCreatingAgent(true);
+              }}
+            >
+              {local("创建智能体", "Create agent")}
+            </Button>
+          </div>
+          {creatingAgent && (
+            <Modal
+              title={local("创建群聊智能体", "Create a group agent")}
+              open
+              onCancel={() => {
+                if (pending.current) return;
+                setError(undefined);
+                setCreatingAgent(false);
+              }}
+              closable={working !== "createAgent"}
+              maskClosable={working !== "createAgent"}
+              keyboard={working !== "createAgent"}
+              footer={null}
+            >
+              <Typography.Paragraph type="secondary">
+                {local(
+                  "这个智能体只加入当前项目。它可以接收群里的文本任务，不会自动启动，也不使用私人记忆或外部工具。",
+                  "This agent joins only this project. It can receive text tasks in chat, never starts automatically, and doesn't use private memory or external tools.",
+                )}
+              </Typography.Paragraph>
+              <Form
+                layout="vertical"
+                onFinish={() => {
+                  if (agentName.trim() && agentInstructions.trim())
+                    void update("createAgent", {
+                      name: agentName.trim(),
+                      instructions: agentInstructions.trim(),
+                    });
+                }}
+              >
+                <Form.Item
+                  label={local("智能体名称", "Agent name")}
+                  htmlFor="workbench-agent-name"
+                  required
+                >
+                  <Input
+                    autoFocus
+                    id="workbench-agent-name"
+                    maxLength={60}
+                    value={agentName}
+                    disabled={working === "createAgent"}
+                    onChange={(event) => setAgentName(event.target.value)}
+                  />
+                </Form.Item>
+                <Form.Item
+                  label={local("工作说明", "Instructions")}
+                  htmlFor="workbench-agent-instructions"
+                  required
+                >
+                  <Input.TextArea
+                    id="workbench-agent-instructions"
+                    rows={4}
+                    maxLength={4000}
+                    showCount
+                    value={agentInstructions}
+                    disabled={working === "createAgent"}
+                    onChange={(event) =>
+                      setAgentInstructions(event.target.value)
+                    }
+                  />
+                </Form.Item>
+                {Boolean(error) && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    message={errorMessage(error, local)}
+                  />
+                )}
+                <Button
+                  type="primary"
+                  htmlType="submit"
+                  disabled={!agentName.trim() || !agentInstructions.trim()}
+                  loading={working === "createAgent"}
+                >
+                  {local("创建并加入群聊", "Create and add to group")}
+                </Button>
+              </Form>
+            </Modal>
+          )}
         </>
       )}
-      {Boolean(error) && (
+      {!creatingAgent && Boolean(error) && (
         <Alert type="error" showIcon message={errorMessage(error, local)} />
       )}
     </Card>
@@ -795,7 +911,13 @@ function ActiveGroup({
     );
   if (!group.data) return <Spin />;
   const groupData = group.data;
-  const catalog = experts.data ?? [];
+  const catalog = [
+    ...(experts.data ?? []),
+    ...(groupData.project_agents ?? []).map((item) => ({
+      id: item.id,
+      label: { zh: item.name, en: item.name },
+    })),
+  ];
   const legacySearch = new URLSearchParams({ project });
   if (thread) legacySearch.set("thread", thread);
 

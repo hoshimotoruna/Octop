@@ -353,7 +353,19 @@ async def suggest(
     *,
     conversation: list[dict] | None = None,
 ) -> dict:
-    catalog = catalog_experts(server)
+    catalog = {
+        key: {
+            "name": item.label_zh or item.label_en or key,
+            "role": item.description_zh or item.description_en,
+        }
+        for key, item in catalog_experts(server).items()
+    }
+    catalog.update(
+        {
+            item["id"]: {"name": item["name"], "role": "Project agent"}
+            for item in store.store.project_agents(project, str(user_id))
+        }
+    )
     enabled, sources = store.candidate_context(project, str(user_id), body.source_ids, set(catalog))
     system = (
         "You are Chief, a project planner. Propose 1 to 4 independent work assignments. "
@@ -371,8 +383,7 @@ async def suggest(
         "experts": [
             {
                 "expert": index,
-                "name": catalog[key].label_zh or catalog[key].label_en or key,
-                "role": catalog[key].description_zh or catalog[key].description_en,
+                **catalog[key],
             }
             for index, key in enumerate(enabled, 1)
         ],
@@ -384,6 +395,6 @@ async def suggest(
     try:
         steps = _assignments(result, enabled, body.source_ids)
         draft = DraftInput(goal=body.goal, source_ids=body.source_ids, assignments=steps)
-        return store.create(project, str(user_id), draft, set(catalog_experts(server)))
+        return store.create(project, str(user_id), draft, set(catalog))
     except (ValidationError, IndexError):
         raise AssetError("chief_invalid_suggestion", 422) from None

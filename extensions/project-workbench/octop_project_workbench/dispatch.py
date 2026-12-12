@@ -17,7 +17,7 @@ from octop.infra.text_assist import require_host_models, resolve_assist_model_fo
 from octop.infra.users.resource_policy import assert_token_quota_available
 from octop.infra.utils.llm_text import ainvoke_text_with_message
 
-from .store import ProjectNotFound, ProjectStore
+from .store import PROJECT_AGENT_PREFIX, ProjectNotFound, ProjectStore
 
 logger = logging.getLogger(__name__)
 TIMEOUT_SECONDS = 75
@@ -32,7 +32,15 @@ class DispatchError(Exception):
 def catalog_experts(server) -> dict:
     """Only globally available Octop catalog templates, never a user's personal agent."""
     catalog = server.expert_catalog
-    return {summary.id: summary for summary in catalog.list_summaries()} if catalog else {}
+    return (
+        {
+            summary.id: summary
+            for summary in catalog.list_summaries()
+            if not summary.id.startswith(PROJECT_AGENT_PREFIX)
+        }
+        if catalog
+        else {}
+    )
 
 
 async def invoke_expert(server, store: ProjectStore, task: dict) -> str:
@@ -44,18 +52,27 @@ async def invoke_expert(server, store: ProjectStore, task: dict) -> str:
     store.project(task["project_id"], task["author_id"])
 
     expert_id = task["expert_id"]
-    summary = catalog_experts(server).get(expert_id)
-    if summary is None:
-        raise DispatchError("expert_unavailable")
-    catalog = server.expert_catalog
-    expert = catalog.get(expert_id)
-    persona_paths = [name for name in expert.prompt_files if name in PERSONA_FILES]
-    persona = "\n\n".join(
-        file["content"] for file in catalog.read_file_contents(expert_id, paths=persona_paths)
-    )[:16_000]
-    label = summary.label_zh or summary.label_en or expert_id
-    description = summary.description_zh or summary.description_en
-    system = f"""You are the Octop catalog expert {label}. {description}
+    custom = (
+        store.project_agent(task["project_id"], str(user_id), expert_id)
+        if expert_id.startswith(PROJECT_AGENT_PREFIX)
+        else None
+    )
+    if custom:
+        label, persona = custom["name"], custom["instructions"]
+        description = "A project-scoped text assistant."
+    else:
+        summary = catalog_experts(server).get(expert_id)
+        if summary is None:
+            raise DispatchError("expert_unavailable")
+        catalog = server.expert_catalog
+        expert = catalog.get(expert_id)
+        persona_paths = [name for name in expert.prompt_files if name in PERSONA_FILES]
+        persona = "\n\n".join(
+            file["content"] for file in catalog.read_file_contents(expert_id, paths=persona_paths)
+        )[:16_000]
+        label = summary.label_zh or summary.label_en or expert_id
+        description = summary.description_zh or summary.description_en
+    system = f"""You are the Octop workbench agent {label}. {description}
 
 Expert persona:
 {persona}
