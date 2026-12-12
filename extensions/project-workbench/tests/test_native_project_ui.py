@@ -145,8 +145,14 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             roster = owner.locator('[aria-label="已启用智能体"]')
             for expert_id in ("ops-engineer", "tencent-cvm-ops"):
                 expect(roster).to_contain_text(names[expert_id])
-            owner.get_by_role("textbox", name="Octop 用户名").fill("wb-member")
-            owner.get_by_role("button", name="添加成员", exact=True).click()
+            project = re.search(r"[?&]project=([a-f0-9]+)", owner.url).group(1)
+            expect_status(
+                client.put(
+                    f"{API}/{project}/members", headers=owner_api, json={"username": "wb-member"}
+                ),
+                204,
+            )
+            owner.reload()
             expect(owner.get_by_text("wb-member", exact=True)).to_be_visible()
             owner.get_by_role("button", name="创建智能体", exact=True).click()
             modal = owner.get_by_role("dialog", name="创建群聊智能体")

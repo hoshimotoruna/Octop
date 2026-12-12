@@ -12,13 +12,14 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from octop.infra.db.pool import PostgresPool
 
+from .contacts import CONTACT_TABLES, CONTACTS_SCHEMA
 from .store import ASSET_SCHEMA, CHIEF_SCHEMA, GOAL_SCHEMA, SCHEMA, ProjectStore
 
 DATABASE_ENV = "OCTOP_WORKBENCH_DATABASE_URL"
 PG_SCHEMA = "octop_project_workbench"
 _LOCK = 730209185927401323
-_VERSION = 2
-_SQLITE_DDL = SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA + GOAL_SCHEMA
+_VERSION = 3
+_SQLITE_DDL = SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA + GOAL_SCHEMA + CONTACTS_SCHEMA
 _TABLE = re.compile(r"CREATE TABLE IF NOT EXISTS ([a-z_]+) \(")
 # Dependency order for copying immutable IDs, self-referencing roots and retry chains.
 TABLES = tuple(_TABLE.findall(_SQLITE_DDL))
@@ -91,21 +92,29 @@ def prepare_schema(db, *, allow_create: bool) -> str | None:
         ).fetchall()
     }
     tables = {*TABLES, "workbench_schema"}
-    if found not in (tables, tables - {"project_agents"}):
+    if "workbench_schema" not in found:
         raise WorkbenchDatabaseError("PostgreSQL workbench schema has an unexpected table layout")
     row = db.execute(
         "SELECT version, source_digest FROM workbench_schema WHERE singleton"
     ).fetchone()
-    if row and row[0] == 1 and found == tables - {"project_agents"}:
-        ddl = next(
-            stmt
-            for stmt in _PG_DDL.split(";")
-            if stmt.lstrip().startswith("CREATE TABLE project_agents (")
-        )
-        db.execute(ddl)
-        db.execute("UPDATE workbench_schema SET version = %s WHERE singleton", (_VERSION,))
-    elif row is None or row[0] != _VERSION or found != tables:
+    if row is None or row[0] not in (1, 2, _VERSION):
         raise WorkbenchDatabaseError("Unsupported PostgreSQL workbench schema version")
+    missing = set()
+    if row[0] < 3:
+        missing.update(CONTACT_TABLES)
+    if row[0] == 1:
+        missing.add("project_agents")
+    if found != tables - missing:
+        raise WorkbenchDatabaseError("PostgreSQL workbench schema has an unexpected table layout")
+    if missing:
+        for stmt in _PG_DDL.split(";"):
+            # DDL order also preserves the project_agents prerequisite for snapshot import.
+            words = stmt.split()
+            if words[:2] == ["CREATE", "TABLE"] and words[2] in missing:
+                db.execute(stmt)
+            if words[:2] == ["CREATE", "INDEX"] and words[words.index("ON") + 1] in missing:
+                db.execute(stmt)
+        db.execute("UPDATE workbench_schema SET version = %s WHERE singleton", (_VERSION,))
     return row[1]
 
 

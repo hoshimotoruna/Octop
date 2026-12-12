@@ -15,6 +15,7 @@ import psycopg
 from psycopg import sql
 
 from .backup import _read_only, _validate
+from .contacts import CONTACT_TABLES
 from .postgres import (
     DATABASE_ENV,
     TABLES,
@@ -24,7 +25,7 @@ from .postgres import (
     prepare_schema,
 )
 
-_WORKBENCH_SQLITE_VERSION = 3
+_WORKBENCH_SQLITE_VERSION = 4
 _BATCH = 16
 
 
@@ -33,9 +34,10 @@ def _check_source(db: sqlite3.Connection, *, allow_prior_snapshot: bool = False)
         raise WorkbenchDatabaseError("Finish or cancel all queued/running workbench runs first")
     version = db.execute("PRAGMA user_version").fetchone()[0]
     expected = TABLES
-    if version == 2 and allow_prior_snapshot:
-        # An already-cut-over instance may keep the unchanged SQLite source in place.
-        expected = tuple(table for table in TABLES if table != "project_agents")
+    if version in (2, 3) and allow_prior_snapshot:
+        # Already-migrated instances may keep their exact old source snapshot.
+        prior_missing = CONTACT_TABLES | ({"project_agents"} if version == 2 else set())
+        expected = tuple(table for table in TABLES if table not in prior_missing)
     elif version != _WORKBENCH_SQLITE_VERSION:
         raise WorkbenchDatabaseError("Start the current SQLite workbench once before migrating")
     tables = {

@@ -19,6 +19,7 @@ from .assets import (
     task_inputs,
 )
 from .chief_schema import CHIEF_SCHEMA, GOAL_SCHEMA
+from .contacts import CONTACTS_SCHEMA, invite_friends
 
 PROJECT_AGENT_PREFIX = "project-agent-"
 PROJECT_AGENTS_DDL = """
@@ -215,7 +216,7 @@ class ProjectStore:
         self.path.chmod(0o600)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA + GOAL_SCHEMA)
+            db.executescript(SCHEMA + ASSET_SCHEMA + CHIEF_SCHEMA + GOAL_SCHEMA + CONTACTS_SCHEMA)
         with self.connection(write=True) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] < 1:
                 # Legacy rows have no trustworthy start/end times. Never replay a prior run
@@ -251,6 +252,8 @@ class ProjectStore:
                 db.execute("PRAGMA user_version = 2")
             if db.execute("PRAGMA user_version").fetchone()[0] < 3:
                 db.execute("PRAGMA user_version = 3")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 4:
+                db.execute("PRAGMA user_version = 4")
 
     @staticmethod
     def _visible(db: sqlite3.Connection, project_id: str, user_id: str) -> dict:
@@ -295,6 +298,7 @@ class ProjectStore:
         expert_ids: tuple[str, ...] = (),
         *,
         initial_agents: tuple[tuple[str, str], ...] = (),
+        initial_friends: tuple[str, ...] = (),
     ) -> dict:
         project_id = uuid4().hex
         with self.connection(write=True) as db:
@@ -305,6 +309,7 @@ class ProjectStore:
             self._insert_experts(db, project_id, expert_ids)
             for agent_name, instructions in initial_agents:
                 self._insert_project_agent(db, project_id, agent_name, instructions)
+            invite_friends(db, project_id, owner_id, initial_friends)
         return {"id": project_id, "name": name, "role": "owner"}
 
     def group(self, project_id: str, user_id: str) -> dict:

@@ -15,6 +15,7 @@ from octop.api.deps import current_user
 from .assets import MAX_ATTACHMENTS, MAX_UPLOAD, AssetError, AssetStore
 from .chief import ChiefStore, DraftInput, EditInput, RevisionInput, SuggestInput, suggest
 from .chief_conversation import ChiefConversation, ConversationInput
+from .contacts import ContactConflict, ContactNotFound, Contacts, ContactSelf
 from .contracts import DeliveryInput, Key
 from .dispatch import catalog_experts, run_queue
 from .goals import AdvanceInput, GoalInput, GoalStore
@@ -36,6 +37,7 @@ ASSETS = Path(__file__).parent
 User = Annotated[object, Depends(current_user)]
 ExpertId = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 MAX_ROSTER_BATCH = 32
+MAX_FRIEND_BATCH = 16
 
 
 class ProjectInput(BaseModel):
@@ -44,10 +46,19 @@ class ProjectInput(BaseModel):
     preset_id: ExpertId | None = None
     preset_role_ids: list[ExpertId] | None = Field(default=None, max_length=MAX_ROSTER_BATCH)
     preset_locale: PresetLocale = "zh"
+    friend_ids: list[Key] = Field(default_factory=list, max_length=MAX_FRIEND_BATCH)
 
 
 class MemberInput(BaseModel):
     username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class InviteInput(BaseModel):
+    friend_ids: list[Key] = Field(min_length=1, max_length=MAX_FRIEND_BATCH)
+
+
+class ContactDecision(BaseModel):
+    accept: bool
 
 
 class ExpertInput(BaseModel):
@@ -125,6 +136,7 @@ class WorkbenchExtension:
     def configure_app(self, app: FastAPI, server) -> None:
         store = self.store_for(server)
         assets = AssetStore(store)
+        contacts = Contacts(store)
         plans = ChiefStore(store)
         conversation = ChiefConversation(store)
         goals = GoalStore(store, plans)
@@ -171,6 +183,9 @@ class WorkbenchExtension:
 
         for exception, code, status in (
             (ProjectNotFound, "not_found", 404),
+            (ContactNotFound, "contact_not_found", 404),
+            (ContactConflict, "invitation_conflict", 409),
+            (ContactSelf, "contact_self", 422),
             (ProjectAgentNameConflict, "agent_name_conflict", 409),
             (OwnerRequired, "owner_required", 403),
             (ExpertNotEnabled, "expert_not_enabled", 422),
@@ -184,6 +199,33 @@ class WorkbenchExtension:
         def username(user_id: str) -> str:
             actor = server.user_manager.get_by_id(int(user_id))
             return actor.username if actor else "已停用用户"
+
+        def available_account(user_id: str) -> bool:
+            row = server.user_manager.get_row(int(user_id))
+            return row is not None and not row.disabled
+
+        def friend_view(record: dict) -> dict:
+            peer = record["peer_id"]
+            return {
+                "id": record["id"],
+                "username": username(peer),
+                "available": available_account(peer),
+                "direction": record["direction"],
+                "status": record["status"],
+            }
+
+        def invite_view(record: dict) -> dict:
+            return {
+                "id": record["id"],
+                "username": username(record["invitee_id"]),
+                "status": record["status"],
+            }
+
+        def checked_friends(actor_id: str, friend_ids: list[str]) -> tuple[str, ...]:
+            ids = tuple(dict.fromkeys(friend_ids))
+            if ids and not all(available_account(uid) for uid in contacts.targets(actor_id, ids)):
+                raise ContactNotFound
+            return ids
 
         def post_message(project_id, user_id, body: MessageInput, thread_id=None):
             return store.create_message(
@@ -203,6 +245,36 @@ class WorkbenchExtension:
                 if any(expert_id not in catalog for expert_id in ids):
                     raise HTTPException(status_code=404, detail="expert_not_found")
             return ids
+
+        @router.get("/friends")
+        def list_friends(user: User):
+            return [friend_view(item) for item in contacts.friends(str(user.id))]
+
+        @router.post("/friends", status_code=201)
+        def request_friend(body: MemberInput, user: User):
+            target = server.user_manager.get(body.username)
+            if target is None or not available_account(str(target.id)):
+                raise ContactNotFound
+            return friend_view(contacts.request(str(user.id), str(target.id)))
+
+        @router.post("/friends/{friend_id}/respond")
+        def respond_to_friend(friend_id: Key, body: ContactDecision, user: User):
+            return friend_view(contacts.respond(str(user.id), friend_id, body.accept))
+
+        @router.get("/invitations")
+        def invitation_inbox(user: User):
+            return [
+                {
+                    "id": item["id"],
+                    "project_name": item["project_name"],
+                    "inviter": username(item["inviter_id"]),
+                }
+                for item in contacts.inbox(str(user.id))
+            ]
+
+        @router.post("/invitations/{invite_id}/respond")
+        def respond_to_invitation(invite_id: Key, body: ContactDecision, user: User):
+            return contacts.respond_to_invite(str(user.id), invite_id, body.accept)
 
         @router.get("/team-presets")
         def list_team_presets(_user: User):
@@ -226,6 +298,7 @@ class WorkbenchExtension:
                 body.name,
                 checked_experts(body.expert_ids),
                 initial_agents=roles,
+                initial_friends=checked_friends(str(user.id), body.friend_ids),
             )
 
         @router.get("/projects/{project_id}")
@@ -240,6 +313,23 @@ class WorkbenchExtension:
                 for uid in [owner_id, *data.pop("member_ids")]
             ]
             return data
+
+        @router.get("/projects/{project_id}/invitations")
+        def project_invites(project_id: Key, user: User):
+            return [
+                invite_view(item) for item in contacts.project_invites(project_id, str(user.id))
+            ]
+
+        @router.post("/projects/{project_id}/invitations", status_code=201)
+        def invite_members(project_id: Key, body: InviteInput, user: User):
+            actor_id = str(user.id)
+            store.project(project_id, actor_id, owner_only=True)
+            ids = checked_friends(actor_id, body.friend_ids)
+            return [invite_view(item) for item in contacts.invite(project_id, actor_id, ids)]
+
+        @router.delete("/projects/{project_id}/invitations/{invite_id}", status_code=204)
+        def revoke_invite(project_id: Key, invite_id: Key, user: User):
+            contacts.revoke(project_id, str(user.id), invite_id)
 
         @router.put("/projects/{project_id}/members", status_code=204)
         def add_member(project_id: str, body: MemberInput, user: User):

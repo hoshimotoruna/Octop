@@ -11,6 +11,7 @@ from contextlib import closing
 import psycopg
 import pytest
 from octop.workbench.octop_project_workbench.assets import AssetError, AssetStore
+from octop.workbench.octop_project_workbench.contacts import Contacts
 from octop.workbench.octop_project_workbench.migrate_postgres import migrate, sqlite_manifest
 from octop.workbench.octop_project_workbench.postgres import (
     DATABASE_ENV,
@@ -48,6 +49,10 @@ def test_offline_migration_atomic_and_replay_safe(tmp_path, postgres_cluster, mo
     sqlite.add_member(project, "owner", "member")
     sqlite.enable_expert(project, "owner", "expert")
     agent = sqlite.create_project_agent(project, "owner", "Migration agent", "Synthetic role")
+    source_contacts = Contacts(sqlite)
+    friendship = source_contacts.request("owner", "invitee")
+    source_contacts.respond("invitee", friendship["id"], True)
+    (pending,) = source_contacts.invite(project, "owner", (friendship["id"],))
     binary = AssetStore(sqlite).upload(project, "member", "binary.bin", b"ABC\x00\xff")
     file = AssetStore(sqlite).upload(project, "member", "input.txt", b"Text fixture")
 
@@ -126,6 +131,17 @@ def test_offline_migration_atomic_and_replay_safe(tmp_path, postgres_cluster, mo
         assert (
             store.project_agent(project, "owner", agent["id"])["instructions"] == "Synthetic role"
         )
+        migrated_contacts = Contacts(store)
+        assert migrated_contacts.inbox("invitee") == source_contacts.inbox("invitee")
+        with pytest.raises(ProjectNotFound):
+            store.group(project, "invitee")
+        assert (
+            migrated_contacts.respond_to_invite("invitee", pending["id"], True)["project_id"]
+            == project
+        )
+        assert store.group(project, "invitee")["role"] == "member"
+        with pytest.raises(ProjectNotFound):
+            sqlite.group(project, "invitee")
         assert store.task_detail(project, "member", first["task_id"]) == sqlite.task_detail(
             project, "member", first["task_id"]
         )
@@ -249,7 +265,8 @@ def test_agent_roster_creation_and_batch_in_postgres(tmp_path, postgres_cluster,
         store.close()
 
 
-def test_prior_postgres_schema_and_retained_sqlite_snapshot(tmp_path, postgres_cluster):
+@pytest.mark.parametrize("previous", [1, 2])
+def test_prior_postgres_schema_and_retained_sqlite_snapshot(tmp_path, postgres_cluster, previous):
     base, _ = postgres_cluster
     dsn = base + "/workbench_test"
     frozen = tmp_path / "prior.sqlite3"
@@ -257,8 +274,11 @@ def test_prior_postgres_schema_and_retained_sqlite_snapshot(tmp_path, postgres_c
     local.initialize()
     project = local.create("owner", "Original project", ("builtin",))["id"]
     with closing(sqlite3.connect(frozen)) as db, db:
-        db.execute("DROP TABLE project_agents")
-        db.execute("PRAGMA user_version = 2")
+        db.execute("DROP TABLE project_invites")
+        db.execute("DROP TABLE friend_requests")
+        if previous == 1:
+            db.execute("DROP TABLE project_agents")
+        db.execute(f"PRAGMA user_version = {previous + 1}")
     with pytest.raises(WorkbenchDatabaseError, match="Start the current SQLite"):
         sqlite_manifest(frozen)
     _, old_digest = sqlite_manifest(frozen, allow_prior_snapshot=True)
@@ -267,8 +287,14 @@ def test_prior_postgres_schema_and_retained_sqlite_snapshot(tmp_path, postgres_c
     seed.initialize()
     with psycopg.connect(dsn) as db:
         db.execute(f"SET LOCAL search_path TO {PG_SCHEMA}")
-        db.execute("DROP TABLE project_agents")
-        db.execute("UPDATE workbench_schema SET version = 1, source_digest = %s", (old_digest,))
+        db.execute("DROP TABLE project_invites")
+        db.execute("DROP TABLE friend_requests")
+        if previous == 1:
+            db.execute("DROP TABLE project_agents")
+        db.execute(
+            "UPDATE workbench_schema SET version = %s, source_digest = %s",
+            (previous, old_digest),
+        )
         db.execute(
             "INSERT INTO projects (id, owner_id, name) VALUES (%s, %s, %s)",
             (project, "owner", "Original project"),
@@ -285,6 +311,12 @@ def test_prior_postgres_schema_and_retained_sqlite_snapshot(tmp_path, postgres_c
         assert upgraded.group(project, "owner")["expert_ids"] == ["builtin"]
         agent = upgraded.create_project_agent(project, "owner", "New agent", "Only this project")
         assert upgraded.group(project, "owner")["project_agents"] == [agent]
+        contacts = Contacts(upgraded)
+        request = contacts.request("owner", "member")
+        contacts.respond("member", request["id"], True)
+        (invitation,) = contacts.invite(project, "owner", (request["id"],))
+        assert contacts.respond_to_invite("member", invitation["id"], True)["project_id"] == project
+
     finally:
         upgraded.close()
     upgraded.initialize()

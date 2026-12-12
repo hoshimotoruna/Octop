@@ -28,6 +28,15 @@ import ProjectTasks from "./ProjectTasks";
 import ProjectSessions from "./ProjectSessions";
 import ProjectPlans from "./ProjectPlans";
 import ProjectGoals from "./ProjectGoals";
+import {
+  PeopleDialog,
+  ProjectInvitations,
+  contactError,
+  friendOptions,
+  friendsPath,
+  maxFriendBatch,
+  type Friend,
+} from "./ProjectPeople";
 
 const base = "/project-workbench/projects";
 const maxRosterBatch = 32;
@@ -167,6 +176,12 @@ function errorMessage(error: unknown, local: Localize, fallback?: string) {
         "这个群里已有同名智能体，请换一个名称。",
         "This group already has an agent with that name. Use a different name.",
       );
+    if (
+      ["contact_not_found", "contact_self", "invitation_conflict"].includes(
+        error.message,
+      )
+    )
+      return contactError(error, local);
     if (error.message === "expert_not_enabled")
       return local(
         "请先在本群启用该智能体。",
@@ -639,31 +654,27 @@ function GroupSettings({
   locale,
   local,
   reload,
+  peopleVersion,
 }: {
   group: Group;
   experts: Expert[];
   locale: "zh" | "en";
   local: Localize;
   reload: () => void;
+  peopleVersion: number;
 }) {
-  const [username, setUsername] = useState("");
   const [selectedExperts, setSelectedExperts] = useState<string[]>([]);
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [agentName, setAgentName] = useState("");
   const [agentInstructions, setAgentInstructions] = useState("");
   const [error, setError] = useState<unknown>();
-  const [working, setWorking] = useState<
-    "members" | "experts" | "createAgent"
-  >();
+  const [working, setWorking] = useState<"experts" | "createAgent">();
   const pending = useRef(false);
   const action = useAction();
   const names = Object.fromEntries(
     experts.map((item) => [item.id, expertName(item, locale)]),
   );
-  const update = async (
-    section: "members" | "experts" | "createAgent",
-    data: object,
-  ) => {
+  const update = async (section: "experts" | "createAgent", data: object) => {
     const signal = action.current?.signal;
     if (!signal || signal.aborted || pending.current) return;
     pending.current = true;
@@ -671,7 +682,6 @@ function GroupSettings({
     setError(undefined);
     try {
       const endpoint = {
-        members: "/members",
         experts: "/experts/batch",
         createAgent: "/agents",
       }[section];
@@ -682,7 +692,6 @@ function GroupSettings({
         signal,
       );
       if (signal.aborted) return;
-      if (section === "members") setUsername("");
       if (section === "experts") setSelectedExperts([]);
       if (section === "createAgent") setCreatingAgent(false);
       reload();
@@ -720,33 +729,13 @@ function GroupSettings({
       </Space>
       {group.role === "owner" && (
         <>
-          <form
-            className={styles.settingsRow}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (username.trim())
-                void update("members", { username: username.trim() });
-            }}
-          >
-            <Input
-              aria-label={local("Octop 用户名", "Octop username")}
-              placeholder={local(
-                "填已有 Octop 用户的完整用户名",
-                "Enter the exact Octop username",
-              )}
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              maxLength={64}
-              disabled={Boolean(working)}
-            />
-            <Button
-              htmlType="submit"
-              disabled={!username.trim() || working === "experts"}
-              loading={working === "members"}
-            >
-              {local("添加成员", "Add member")}
-            </Button>
-          </form>
+          <ProjectInvitations
+            copy={local}
+            projectId={group.id}
+            memberNames={group.members.map((item) => item.username)}
+            peopleVersion={peopleVersion}
+            onRefreshMembers={reload}
+          />
           <div className={styles.settingsRow}>
             <Select
               showSearch
@@ -772,7 +761,7 @@ function GroupSettings({
                 }))}
             />
             <Button
-              disabled={!selectedExperts.length || working === "members"}
+              disabled={!selectedExperts.length || Boolean(working)}
               loading={working === "experts"}
               onClick={() => {
                 if (selectedExperts.length)
@@ -892,6 +881,7 @@ function ActiveGroup({
   selectThread,
   local,
   locale,
+  peopleVersion,
 }: {
   project: string;
   thread: string | null;
@@ -901,6 +891,7 @@ function ActiveGroup({
   selectThread: (id: string | null) => void;
   local: Localize;
   locale: "zh" | "en";
+  peopleVersion: number;
 }) {
   const [groupVersion, setGroupVersion] = useState(0);
   const [threadVersion, setThreadVersion] = useState(0);
@@ -968,6 +959,7 @@ function ActiveGroup({
                 <>
                   <GroupSettings
                     group={groupData}
+                    peopleVersion={peopleVersion}
                     experts={catalog}
                     local={local}
                     locale={locale}
@@ -1126,6 +1118,10 @@ export default function ProjectGroups() {
   const creating = search.get("new") === "1";
   const [name, setName] = useState<string | null>(null);
   const [initialExperts, setInitialExperts] = useState<string[]>([]);
+  const [invitedFriends, setInvitedFriends] = useState<string[]>([]);
+  const [peopleOpen, setPeopleOpen] = useState(false);
+  const [peopleVersion, setPeopleVersion] = useState(0);
+  const [joinedVersion, setJoinedVersion] = useState(0);
   const [mode, setMode] = useState<"custom" | "preset">("custom");
   const [presetId, setPresetId] = useState<string>();
   const [presetRoles, setPresetRoles] = useState<string[]>();
@@ -1135,6 +1131,10 @@ export default function ProjectGroups() {
   const [version, setVersion] = useState(0);
   const groups = useRead<Project[]>(base, version);
   const catalog = useRead<Expert[]>(creating ? "/experts" : null);
+  const friends = useRead<Friend[]>(
+    creating ? friendsPath : null,
+    peopleVersion,
+  );
   const presets = useRead<TeamPreset[]>(
     creating && mode === "preset" ? "/project-workbench/team-presets" : null,
     presetVersion,
@@ -1151,6 +1151,7 @@ export default function ProjectGroups() {
   const resetCreate = () => {
     setName(null);
     setInitialExperts([]);
+    setInvitedFriends([]);
     setMode("custom");
     setPresetId(undefined);
     setPresetRoles(undefined);
@@ -1207,7 +1208,12 @@ export default function ProjectGroups() {
       const created = await write<Project>(
         base,
         "POST",
-        { name: groupName.trim(), expert_ids: initialExperts, ...selection },
+        {
+          name: groupName.trim(),
+          expert_ids: initialExperts,
+          ...selection,
+          ...(invitedFriends.length ? { friend_ids: invitedFriends } : {}),
+        },
         signal,
       );
       if (signal.aborted) return;
@@ -1238,6 +1244,9 @@ export default function ProjectGroups() {
           disabled={!groups.data}
         >
           {local("新建群聊", "New group chat")}
+        </Button>
+        <Button block onClick={() => setPeopleOpen(true)}>
+          {local("好友与邀请", "Friends and invitations")}
         </Button>
         {!groups.data && !groups.error && <Spin size="small" />}
         {Boolean(groups.error) &&
@@ -1270,8 +1279,9 @@ export default function ProjectGroups() {
       <div className={styles.main}>
         {project ? (
           <ActiveGroup
-            key={project}
+            key={project + ":" + joinedVersion}
             project={project}
+            peopleVersion={peopleVersion}
             thread={thread}
             view={view}
             selection={
@@ -1308,6 +1318,20 @@ export default function ProjectGroups() {
           )
         )}
       </div>
+      {peopleOpen && (
+        <PeopleDialog
+          copy={local}
+          onClose={() => setPeopleOpen(false)}
+          onChanged={() => setPeopleVersion((n) => n + 1)}
+          onJoined={(id) => {
+            setPeopleOpen(false);
+            // This exact URL may have returned 404 before accepting. Recheck access.
+            setJoinedVersion((n) => n + 1);
+            setVersion((n) => n + 1);
+            select(id);
+          }}
+        />
+      )}
       <Modal
         title={local("新建群聊", "New group chat")}
         open={creating}
@@ -1476,6 +1500,40 @@ export default function ProjectGroups() {
                   )}
                 </Typography.Text>
               )}
+            </Form.Item>
+            <Form.Item
+              label={local("邀请好友（可选）", "Invite friends (optional)")}
+            >
+              <Select
+                mode="multiple"
+                showSearch
+                optionFilterProp="label"
+                maxCount={maxFriendBatch}
+                aria-label={local(
+                  "为新群选择好友",
+                  "Select friends for the new group",
+                )}
+                placeholder={local(
+                  "只可选择已接受好友申请的人",
+                  "Choose accepted friends",
+                )}
+                loading={!friends.data && !friends.error}
+                disabled={submitting || !friends.data}
+                value={invitedFriends}
+                onChange={setInvitedFriends}
+                options={friendOptions(friends.data ?? [])}
+              />
+              <Typography.Text type="secondary">
+                {friends.error
+                  ? local(
+                      "暂时读不到好友名单。可先建群，再发邀请。",
+                      "Friends are unavailable. You can create the group and invite them later.",
+                    )
+                  : local(
+                      "只发送邀请，对方接受后才加入。",
+                      "We only send invitations. They join after accepting.",
+                    )}
+              </Typography.Text>
             </Form.Item>
             {Boolean(error || groups.error) && (
               <Alert
