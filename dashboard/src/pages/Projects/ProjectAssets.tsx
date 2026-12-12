@@ -32,6 +32,7 @@ type Props = {
   projectId: string;
   role: "owner" | "member";
   selectedArtifactId?: string | null;
+  onUseArtifact?: (artifact: ProjectArtifact) => void;
 };
 type Locale = "zh" | "en";
 type Local = (zh: string, en: string) => string;
@@ -170,7 +171,12 @@ function FilePicker({
   );
 }
 
-function AssetsPanel({ projectId, role, selectedArtifactId }: Props) {
+function AssetsPanel({
+  projectId,
+  role,
+  selectedArtifactId,
+  onUseArtifact,
+}: Props) {
   const { i18n } = useTranslation();
   const locale = i18n.language?.toLowerCase().startsWith("zh") ? "zh" : "en";
   const local: Local = (zh, en) => (locale === "zh" ? zh : en);
@@ -518,6 +524,16 @@ function AssetsPanel({ projectId, role, selectedArtifactId }: Props) {
                       <Link to={"/projects?" + threadParams.toString()}>
                         {local("原讨论串", "Original discussion")}
                       </Link>
+                      {onUseArtifact &&
+                        artifact.review_state === "accepted" && (
+                          <Button
+                            type="link"
+                            size="small"
+                            onClick={() => onUseArtifact(artifact)}
+                          >
+                            {local("用于后续派单", "Use in a follow-up task")}
+                          </Button>
+                        )}
                     </Space>
                     {artifact.checks.length > 0 && (
                       <ul className={styles.checks}>

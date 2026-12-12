@@ -1,0 +1,39 @@
+.panel,
+.detail,
+.list,
+.entries {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.detail {
+  border-top: 1px solid var(--fn-card-border-subtle);
+  margin-top: 4px;
+  padding-top: 14px;
+}
+
+.entries {
+  list-style: none;
+  padding: 0;
+}
+
+.text,
+.result {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.result {
+  padding-top: 10px;
+  border-top: 1px solid var(--fn-card-border-subtle);
+}
+
+.item {
+  display: block;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

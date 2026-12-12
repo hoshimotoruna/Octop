@@ -1,0 +1,86 @@
+.panel,
+.list,
+.listItem,
+.assignments,
+.assignment,
+.card :global(.ant-card-body) {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.panel {
+  gap: 14px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel h4 {
+  margin: 0;
+}
+
+.grid,
+.columns {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+.columns {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 0.45fr);
+}
+
+.assignment {
+  padding: 10px;
+  border: 1px solid var(--fn-card-border-subtle);
+  border-radius: var(--fn-radius-sm);
+}
+
+.listItem {
+  gap: 3px;
+}
+
+.listItem > button {
+  display: block;
+  overflow: hidden;
+  max-width: 100%;
+  text-align: start;
+  text-overflow: ellipsis;
+}
+
+.listItem > button > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.body {
+  margin: 0 !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 850px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .list {
+    max-height: 29vh;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 450px) {
+  .columns {
+    grid-template-columns: 1fr;
+  }
+}

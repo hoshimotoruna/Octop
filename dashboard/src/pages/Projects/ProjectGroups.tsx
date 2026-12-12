@@ -23,6 +23,9 @@ import { publicUrl } from "../../utils/publicUrl";
 import styles from "./ProjectGroups.module.css";
 import ProjectAssets from "./ProjectAssets";
 import ProjectTasks from "./ProjectTasks";
+import ProjectSessions from "./ProjectSessions";
+import ProjectPlans from "./ProjectPlans";
+import ProjectGoals from "./ProjectGoals";
 
 const base = "/project-workbench/projects";
 type Localize = (zh: string, en: string) => string;
@@ -32,7 +35,20 @@ type Group = Project & {
   expert_ids: string[];
 };
 type Expert = { id: string; label: { zh?: string; en?: string } };
-type ProjectView = "discussion" | "tasks" | "assets";
+const viewParams = {
+  tasks: "task",
+  assets: "artifact",
+  sessions: "session",
+  plans: "plan",
+  goals: "goal",
+} as const;
+type ProjectView = "discussion" | keyof typeof viewParams;
+type ReplyDraft = {
+  key: string;
+  threadId: string;
+  expertId?: string;
+  source?: { id: string; label: string };
+};
 type FileEntry = {
   name: string;
   versions: { id: string; version: number; is_text: boolean }[];
@@ -217,6 +233,7 @@ function Conversation({
   local,
   onSent,
   openTask,
+  draft,
 }: {
   project: string;
   thread: string | null;
@@ -226,12 +243,17 @@ function Conversation({
   local: Localize;
   onSent: (id: string) => void;
   openTask: (id: string) => void;
+  draft?: ReplyDraft;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(
+    draft?.expertId ? "@" + draft.expertId + " " : "",
+  );
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>();
   const [version, setVersion] = useState(0);
-  const [versionIds, setVersionIds] = useState<string[]>([]);
+  const [versionIds, setVersionIds] = useState<string[]>(
+    draft?.source ? [draft.source.id] : [],
+  );
   const [format, setFormat] = useState<"md" | "csv">("md");
   const [headers, setHeaders] = useState("");
   const read = useRead<Message[]>(
@@ -244,6 +266,12 @@ function Conversation({
   const attempt = useRef<{ key: string; id: string } | null>(null);
   const mention = /^\s*@([A-Za-z0-9._-]+)\s/.exec(text);
   const dispatch = mention !== null && enabled.includes(mention[1]);
+  const withoutInstruction = !!(
+    dispatch && !text.slice(mention[0].length).trim()
+  );
+  const source = draft?.source;
+  const pinned = source && versionIds.includes(source.id) ? source : undefined;
+  const missingExpert = versionIds.length > 0 && !dispatch;
   const files = useRead<FileEntry[]>(
     dispatch ? projectPath(project) + "/files" : null,
   );
@@ -266,6 +294,10 @@ function Conversation({
         label: artifact.name,
       })),
   ];
+  // Keep the selected artifact visible even while its authorized list is loading.
+  // The server always verifies the referenced version is still usable in this project.
+  if (pinned && !sourceOptions.some((option) => option.value === pinned.id))
+    sourceOptions.unshift({ value: pinned.id, label: pinned.label });
   const csvHeaders = headers
     .split(/[,，\n]/)
     .map((header) => header.trim())
@@ -296,6 +328,8 @@ function Conversation({
       !body ||
       pending.current ||
       read.error ||
+      missingExpert ||
+      withoutInstruction ||
       invalidHeaders
     )
       return;
@@ -428,6 +462,38 @@ function Conversation({
           onSubmit={(event) => void send(event)}
           className={styles.composer}
         >
+          {(pinned || missingExpert) && (
+            <Alert
+              type="info"
+              showIcon
+              message={
+                pinned
+                  ? local(
+                      "已带入成果：" + pinned.label,
+                      "Artifact attached: " + pinned.label,
+                    )
+                  : local("已选派单资料", "Task sources selected")
+              }
+              description={
+                missingExpert
+                  ? local(
+                      "先选一位已启用专家再发送，或移除已选资料。",
+                      "Select an enabled expert before sending, or remove the sources.",
+                    )
+                  : local(
+                      "这是可编辑草稿，不会自动发送。",
+                      "This draft is editable and is not sent automatically.",
+                    )
+              }
+              action={
+                missingExpert && (
+                  <Button size="small" onClick={() => setVersionIds([])}>
+                    {local("移除已选资料", "Remove selected sources")}
+                  </Button>
+                )
+              }
+            />
+          )}
           <Input.TextArea
             aria-label={local("消息", "Message")}
             value={text}
@@ -524,7 +590,12 @@ function Conversation({
               aria-label={local("发送", "Send")}
               htmlType="submit"
               type="primary"
-              disabled={!text.trim() || invalidHeaders}
+              disabled={
+                !text.trim() ||
+                invalidHeaders ||
+                missingExpert ||
+                withoutInstruction
+              }
               loading={sending}
             >
               {local("发送", "Send")}
@@ -673,8 +744,7 @@ function ActiveGroup({
   project,
   thread,
   view,
-  task,
-  artifact,
+  selection,
   navigateView,
   selectThread,
   local,
@@ -683,8 +753,7 @@ function ActiveGroup({
   project: string;
   thread: string | null;
   view: ProjectView;
-  task: string | null;
-  artifact: string | null;
+  selection: string | null;
   navigateView: (view: ProjectView, id?: string) => void;
   selectThread: (id: string | null) => void;
   local: Localize;
@@ -692,6 +761,16 @@ function ActiveGroup({
 }) {
   const [groupVersion, setGroupVersion] = useState(0);
   const [threadVersion, setThreadVersion] = useState(0);
+  const [draft, setDraft] = useState<ReplyDraft>();
+  const openDraft = (request: Omit<ReplyDraft, "key">) => {
+    setDraft({ ...request, key: makeRequestId() });
+    selectThread(request.threadId);
+  };
+  const openThread = (id: string | null) => {
+    setDraft(undefined);
+    selectThread(id);
+  };
+  const matchingDraft = draft?.threadId === thread ? draft : undefined;
   const group = useRead<Group>(projectPath(project), groupVersion);
   const threads = useRead<Message[]>(
     group.data ? chatPath(project) : null,
@@ -727,7 +806,10 @@ function ActiveGroup({
       <Tabs
         activeKey={view}
         destroyOnHidden
-        onChange={(key) => navigateView(key as ProjectView)}
+        onChange={(key) => {
+          setDraft(undefined);
+          navigateView(key as ProjectView);
+        }}
         items={[
           {
             key: "discussion",
@@ -750,7 +832,7 @@ function ActiveGroup({
                       <Button
                         icon={<MessageSquarePlus size={16} />}
                         block
-                        onClick={() => selectThread(null)}
+                        onClick={() => openThread(null)}
                       >
                         {local("新建讨论", "New discussion")}
                       </Button>
@@ -770,14 +852,15 @@ function ActiveGroup({
                           key={item.id}
                           aria-current={item.id === thread ? "page" : undefined}
                           type={item.id === thread ? "primary" : "text"}
-                          onClick={() => selectThread(item.id)}
+                          onClick={() => openThread(item.id)}
                         >
                           {item.body.split("\n", 1)[0]}
                         </Button>
                       ))}
                     </nav>
                     <Conversation
-                      key={thread ?? "new"}
+                      key={(thread ?? "new") + ":" + (matchingDraft?.key ?? "")}
+                      draft={matchingDraft}
                       project={project}
                       thread={thread}
                       enabled={groupData.expert_ids}
@@ -787,6 +870,7 @@ function ActiveGroup({
                       openTask={(id) => navigateView("tasks", id)}
                       onSent={(id) => {
                         setThreadVersion((value) => value + 1);
+                        if (matchingDraft) setDraft(undefined);
                         if (id !== thread) selectThread(id);
                       }}
                     />
@@ -801,7 +885,8 @@ function ActiveGroup({
               view === "tasks" ? (
                 <ProjectTasks
                   projectId={project}
-                  selectedTaskId={task}
+                  selectedTaskId={selection}
+                  onOpenSession={(id) => navigateView("sessions", id)}
                   onSelectTask={(id) => navigateView("tasks", id)}
                   onOpenAssets={(id) => navigateView("assets", id)}
                 />
@@ -815,7 +900,59 @@ function ActiveGroup({
                 <ProjectAssets
                   projectId={project}
                   role={groupData.role}
-                  selectedArtifactId={artifact}
+                  selectedArtifactId={selection}
+                  onUseArtifact={(item) =>
+                    openDraft({
+                      threadId: item.thread_id,
+                      source: { id: item.version_id, label: item.name },
+                    })
+                  }
+                />
+              ) : null,
+          },
+          {
+            key: "sessions",
+            label: local("专家会话", "Expert sessions"),
+            children:
+              view === "sessions" ? (
+                <ProjectSessions
+                  projectId={project}
+                  sessionId={selection}
+                  enabled={groupData.expert_ids}
+                  expertLabels={Object.fromEntries(
+                    catalog.map((item) => [item.id, expertName(item, locale)]),
+                  )}
+                  onSelect={(id) => navigateView("sessions", id)}
+                  onContinue={(threadId, expertId) =>
+                    openDraft({ threadId, expertId })
+                  }
+                />
+              ) : null,
+          },
+          {
+            key: "plans",
+            label: local("Chief 分工", "Chief plans"),
+            children:
+              view === "plans" ? (
+                <ProjectPlans
+                  projectId={project}
+                  role={groupData.role}
+                  planId={selection}
+                  onSelect={(id) => navigateView("plans", id)}
+                  onOpenThread={(id) => openThread(id)}
+                />
+              ) : null,
+          },
+          {
+            key: "goals",
+            label: local("分阶段目标", "Phased goals"),
+            children:
+              view === "goals" ? (
+                <ProjectGoals
+                  projectId={project}
+                  role={groupData.role}
+                  goalId={selection}
+                  onSelect={(id) => navigateView("goals", id)}
                 />
               ) : null,
           },
@@ -834,8 +971,8 @@ export default function ProjectGroups() {
   const thread = explicit ? search.get("thread") : null;
   const selectedView = search.get("view");
   const view: ProjectView =
-    selectedView === "tasks" || selectedView === "assets"
-      ? selectedView
+    selectedView && Object.hasOwn(viewParams, selectedView)
+      ? (selectedView as keyof typeof viewParams)
       : "discussion";
   const creating = search.get("new") === "1";
   const [name, setName] = useState("");
@@ -948,14 +1085,16 @@ export default function ProjectGroups() {
             project={project}
             thread={thread}
             view={view}
-            task={view === "tasks" ? search.get("task") : null}
-            artifact={view === "assets" ? search.get("artifact") : null}
+            selection={
+              view === "discussion" ? null : search.get(viewParams[view])
+            }
             navigateView={(nextView, id) => {
               const next = new URLSearchParams({ project });
               if (thread) next.set("thread", thread);
-              if (nextView !== "discussion") next.set("view", nextView);
-              if (id && nextView === "tasks") next.set("task", id);
-              if (id && nextView === "assets") next.set("artifact", id);
+              if (nextView !== "discussion") {
+                next.set("view", nextView);
+                if (id) next.set(viewParams[nextView], id);
+              }
               setSearch(next);
             }}
             local={local}

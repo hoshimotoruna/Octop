@@ -1,0 +1,108 @@
+.panel,
+.detail,
+.form,
+.field,
+.goalList,
+.stageContent,
+.actions,
+.evidence {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.heading h4,
+.heading h5 {
+  margin: 0;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(145px, 210px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.goalList:empty {
+  display: none;
+}
+
+.grid:has(.goalList:empty) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.goalButton {
+  width: 100%;
+  height: auto;
+  text-align: left;
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.goalButton > span {
+  min-width: 0;
+}
+
+.form {
+  padding-block: 2px;
+}
+
+.field {
+  gap: 5px;
+}
+
+.items {
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.items > li + li {
+  margin-top: 5px;
+}
+
+.stage {
+  min-width: 0;
+}
+
+.task {
+  padding-block: 4px;
+}
+
+.text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.evidence {
+  border-top: 1px solid var(--fn-card-border-subtle);
+  padding-top: 8px;
+}
+
+@media (max-width: 1000px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .goalList {
+    display: flex;
+    overflow-x: auto;
+  }
+
+  .goalButton {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 18em;
+  }
+}

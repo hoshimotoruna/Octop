@@ -55,6 +55,7 @@ type Run = {
 type TaskDetail = TaskListItem & {
   author: string;
   can_operate: boolean;
+  session_id?: string;
   runs: Run[];
   attachments: {
     version_id: string;
@@ -71,6 +72,7 @@ export type ProjectTasksProps = {
   selectedTaskId?: string | null;
   onSelectTask: (id: string) => void;
   onOpenAssets: (artifactId?: string) => void;
+  onOpenSession?: (id: string) => void;
 };
 
 const statuses: Record<Status, [string, string, string]> = {
@@ -193,6 +195,7 @@ function TaskDetails({
   local,
   onUpdate,
   onOpenAssets,
+  onOpenSession,
 }: {
   projectId: string;
   taskId: string;
@@ -200,6 +203,7 @@ function TaskDetails({
   local: Localize;
   onUpdate: (task: TaskDetail) => void;
   onOpenAssets: ProjectTasksProps["onOpenAssets"];
+  onOpenSession: ProjectTasksProps["onOpenSession"];
 }) {
   const path = tasksPath(projectId) + "/" + encodeURIComponent(taskId);
   const [task, setTask] = useState<TaskDetail | null>(null);
@@ -372,6 +376,17 @@ function TaskDetails({
                 <Link to={threadPath(projectId, task.thread_id)}>
                   {local("查看原讨论", "View original discussion")}
                 </Link>
+                {task.session_id && onOpenSession && (
+                  <Button
+                    type="link"
+                    size="small"
+                    onClick={() => {
+                      if (task.session_id) onOpenSession(task.session_id);
+                    }}
+                  >
+                    {local("查看专家会话", "View expert session")}
+                  </Button>
+                )}
               </Space>
               {task.attachments.length > 0 && (
                 <div>
@@ -525,6 +540,7 @@ function TasksForProject({
   selectedTaskId,
   onSelectTask,
   onOpenAssets,
+  onOpenSession,
 }: ProjectTasksProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language?.toLowerCase().startsWith("zh");
@@ -672,6 +688,7 @@ function TasksForProject({
               locale={locale}
               onUpdate={update}
               onOpenAssets={onOpenAssets}
+              onOpenSession={onOpenSession}
             />
           ) : (
             page &&

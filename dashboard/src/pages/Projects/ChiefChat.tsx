@@ -611,6 +611,11 @@ export default function ChiefChatPage() {
             ? copy("返回群聊", "Back to group chat")
             : copy("新建群聊", "New group chat")}
         </Link>
+        {selected && (
+          <Link to={queryLink(selected.id) + "&view=plans"}>
+            {copy("查看项目分工", "View project plans")}
+          </Link>
+        )}
       </div>
       {problem !== null ? (
         <Alert
