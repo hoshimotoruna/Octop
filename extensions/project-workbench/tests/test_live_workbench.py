@@ -372,7 +372,13 @@ def test_live_workbench(tmp_path):
             assert [p["name"] for p in detail(client, a, API)] == ["Before extension upgrade"]
             preset_url = "/api/project-workbench/team-presets"
             expect_status(client.get(preset_url), 401)
-            (preset,) = detail(client, a, preset_url)
+            presets = {item["id"]: item for item in detail(client, a, preset_url)}
+            assert set(presets) == {
+                "cross-border-product-research",
+                "content-planning",
+                "product-delivery",
+            }
+            preset = presets["cross-border-product-research"]
             assert [role["id"] for role in preset["roles"]] == ["market", "competitors", "margin"]
             assert all("instructions" not in role for role in preset["roles"])
             for body, expected in (

@@ -125,6 +125,7 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             ).click()
             catalog = expect_status(client.get("/api/experts", headers=owner_api), 200)
             names = {item["id"]: item["label"]["zh"] for item in catalog}
+            owner.get_by_text("自定义群聊", exact=True).click()
             owner.get_by_role("textbox", name="群聊名称").fill("原生试用群")
 
             def add_to_picker(picker, expert_ids):
@@ -139,9 +140,19 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
                     ).get_by_text(names[expert_id], exact=True).click()
                 selector.press("Escape")
 
-            add_to_picker("为新群选择智能体", ("ops-engineer", "tencent-cvm-ops"))
+            dlg = owner.get_by_role("dialog", name="新建群聊")
+            for expert_id in ("ops-engineer", "tencent-cvm-ops"):
+                dlg.get_by_role("checkbox", name=names[expert_id], exact=True).check()
+            expect(dlg.get_by_text("立即加入 · 2 个智能体", exact=True)).to_be_visible()
+            dlg.get_by_role("button", name="创建智能体", exact=True).click()
+            new_agent = owner.get_by_role("dialog", name="创建智能体", exact=True)
+            new_agent.get_by_role("textbox", name="智能体名称").fill("小组校对员")
+            new_agent.get_by_role("textbox", name="工作说明").fill("核对当前群里的资料。")
+            new_agent.get_by_role("button", name="创建并选中").click()
+            expect(dlg.get_by_text("立即加入 · 3 个智能体", exact=True)).to_be_visible()
             owner.get_by_role("button", name="创建群聊", exact=True).click()
             expect(owner.get_by_role("heading", name="原生试用群")).to_be_visible()
+            owner.get_by_role("button", name="查看群成员").click()
             roster = owner.locator('[aria-label="已启用智能体"]')
             for expert_id in ("ops-engineer", "tencent-cvm-ops"):
                 expect(roster).to_contain_text(names[expert_id])
@@ -153,6 +164,8 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
                 204,
             )
             owner.reload()
+            owner.get_by_role("button", name="查看群成员").click()
+            expect(roster).to_contain_text("小组校对员")
             expect(owner.get_by_text("wb-member", exact=True)).to_be_visible()
             owner.get_by_role("button", name="创建智能体", exact=True).click()
             modal = owner.get_by_role("dialog", name="创建群聊智能体")
@@ -161,16 +174,20 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             modal.get_by_role("button", name="创建并加入群聊").click()
             expect(modal).not_to_be_visible()
             expect(roster).to_contain_text("群资料员")
+            owner.get_by_role("dialog", name="成员与智能体").locator(".octop-drawer-close").click()
             owner.locator('[data-nav-key="project-groups"]').get_by_role(
                 "button", name="新建群聊"
             ).click()
+            owner.get_by_text("自定义群聊", exact=True).click()
             owner.get_by_role("textbox", name="群聊名称").fill("批量添加群")
             owner.get_by_role("button", name="创建群聊", exact=True).click()
             expect(owner.get_by_role("heading", name="批量添加群")).to_be_visible()
+            owner.get_by_role("button", name="查看群成员").click()
             add_to_picker("为群聊选择智能体", ("ops-engineer", "tencent-cvm-ops"))
             owner.get_by_role("button", name="添加智能体", exact=True).click()
             for expert_id in ("ops-engineer", "tencent-cvm-ops"):
                 expect(roster).to_contain_text(names[expert_id])
+            owner.get_by_role("dialog", name="成员与智能体").locator(".octop-drawer-close").click()
             owner.locator('[data-nav-key="project-groups"]').get_by_role(
                 "button", name="新建群聊"
             ).click()
@@ -180,13 +197,16 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             expect(owner.get_by_role("textbox", name="群聊名称")).to_have_value("跨境选品团队")
             owner.get_by_role("checkbox", name="利润测算").uncheck()
             owner.get_by_role("textbox", name="群聊名称").fill("选品测试群")
-            add_to_picker("为新群选择智能体", ("ops-engineer",))
+            dlg.get_by_text("补充好友或智能体", exact=True).click()
+            dlg.get_by_role("checkbox", name=names["ops-engineer"], exact=True).check()
             owner.get_by_role("button", name="创建群聊", exact=True).click()
             expect(owner.get_by_role("heading", name="选品测试群")).to_be_visible()
+            owner.get_by_role("button", name="查看群成员").click()
             expect(roster).to_contain_text("市场分析")
             expect(roster).to_contain_text("竞品研究")
             expect(roster).to_contain_text(names["ops-engineer"])
             expect(roster).not_to_contain_text("利润测算")
+            owner.get_by_role("dialog", name="成员与智能体").locator(".octop-drawer-close").click()
             preset_api = API + "/" + re.search(r"[?&]project=([a-f0-9]+)", owner.url).group(1)
             snapshot = expect_status(client.get(preset_api, headers=owner_api), 200)[
                 "project_agents"
@@ -197,19 +217,33 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             )
             assert calls == []
             market_id = next(item["id"] for item in snapshot if item["name"] == "市场分析")
-            owner.get_by_role("textbox", name="消息").fill(f"@{market_id} 整理已提供的市场资料")
-            owner.get_by_role("button", name="发送", exact=True).click()
-            expect(owner.get_by_role("log")).to_contain_text(
-                "专家已回写：整理已提供的市场资料", timeout=15000
+            owner.get_by_role("textbox", name="消息", exact=True).fill(
+                f"@{market_id} 不要执行这条普通消息"
             )
+            owner.get_by_role("button", name="发送消息", exact=True).click()
+            expect(owner.get_by_role("log")).to_contain_text("不要执行这条普通消息")
+            assert (
+                expect_status(client.get(preset_api + "/tasks", headers=owner_api), 200)["items"]
+                == []
+            )
+            owner.get_by_role("textbox", name="消息", exact=True).fill("@市场")
+            owner.get_by_role("menuitem", name="市场分析", exact=True).click()
+            owner.get_by_role("textbox", name="消息", exact=True).fill("整理已提供的市场资料")
+            owner.get_by_role("button", name="创建任务", exact=True).click()
+            expect(owner.get_by_text("已完成", exact=True)).to_be_visible(timeout=20000)
+            owner.get_by_text("查看执行结果", exact=True).click()
+            expect(
+                owner.get_by_text("专家已回写：整理已提供的市场资料", exact=True)
+            ).to_be_visible()
             assert len(calls) == 1 and calls[-1]["tools"] is None
             owner.get_by_role("navigation", name="已加入的群聊").get_by_role(
                 "button", name="原生试用群"
             ).click()
 
             owner.get_by_role("textbox", name="消息").fill(first_message)
-            owner.get_by_role("button", name="发送", exact=True).click()
+            owner.get_by_role("button", name="发送消息", exact=True).click()
             expect(owner.get_by_role("log")).to_contain_text(first_message)
+            owner.get_by_role("button", name="回复", exact=True).click()
             expect(owner).to_have_url(re.compile(r"/projects\?project=.+&thread=.+"))
             discussion_url = owner.url
             project_id = re.search(r"[?&]project=([a-f0-9]+)", discussion_url).group(1)
@@ -219,18 +253,28 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             member.goto(discussion_url)
             member_api = login(client, "wb-member", password)
             expect_status(client.get(preset_api, headers=member_api), 404)
+            expect(member.get_by_role("dialog", name="讨论串")).to_be_visible()
+            member.get_by_role("dialog").locator(".octop-drawer-close").click()
+            member.get_by_role("button", name="查看群成员").click()
             expect(member.get_by_role("button", name="创建智能体", exact=True)).to_have_count(0)
             expect(member.get_by_text("群资料员", exact=True)).to_be_visible()
-            member.get_by_role("textbox", name="消息").fill(f"@ops-engineer {secret_message}")
-            member.get_by_role("button", name="发送", exact=True).click()
+            member.get_by_role("dialog").locator(".octop-drawer-close").click()
+            member.get_by_role("button", name="回复", exact=True).click()
+            discussion = member.get_by_role("dialog", name="讨论串")
+            discussion.get_by_role("button", name="@智能体", exact=True).click()
+            discussion.get_by_role("menuitem", name=names["ops-engineer"], exact=True).click()
+            expect(discussion.get_by_role("button", name="创建任务", exact=True)).to_be_disabled()
+            discussion.get_by_role("textbox", name="回复消息").fill(secret_message)
+            discussion.get_by_role("button", name="创建任务", exact=True).click()
             owner.bring_to_front()
-            expect(owner.get_by_role("log")).to_contain_text(
-                "专家已回写：" + secret_message, timeout=15000
+            expect(owner.get_by_role("dialog", name="讨论串").get_by_role("log")).to_contain_text(
+                "专家已回写：" + secret_message, timeout=20000
             )
             existing = len(
                 expect_status(client.get(group_api + "/tasks", headers=owner_api), 200)["items"]
             )
             assert existing == 1
+            owner.get_by_role("dialog", name="讨论串").locator(".octop-drawer-close").click()
 
             owner.locator('[data-nav-key="project-chief"]').get_by_role(
                 "button", name="助理"
@@ -265,7 +309,7 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             dispatched = owner.get_by_role("link", name="查看原讨论")
             expect(dispatched).to_be_visible()
             dispatched.click()
-            expect(owner.get_by_role("log")).to_contain_text(
+            expect(owner.get_by_role("dialog", name="讨论串").get_by_role("log")).to_contain_text(
                 "专家已回写：核对审批后才派单", timeout=15000
             )
             assert (
@@ -292,5 +336,7 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             owner.goto(chief_url)
             expect(owner.get_by_role("log")).to_contain_text("Chief 回复：" + chief_turn_2)
             owner.goto(discussion_url)
-            expect(owner.get_by_role("log")).to_contain_text("专家已回写：" + secret_message)
+            expect(owner.get_by_role("dialog", name="讨论串").get_by_role("log")).to_contain_text(
+                "专家已回写：" + secret_message
+            )
             assert client.get("/workspace").status_code == 200

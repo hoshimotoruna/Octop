@@ -85,6 +85,84 @@ _SYSTEM_PRESETS = (
 )
 
 
+# Additional team cards in the native creation flow. They create project-local,
+# text-only roles, not development sandboxes or integrations.
+def _role(id: str, zh: str, en: str, description: str, instructions: str) -> PresetRole:
+    return PresetRole(
+        id=id,
+        label={"zh": zh, "en": en},
+        description={"zh": description, "en": instructions},
+        instructions=instructions
+        + " Use only supplied material; flag missing facts. Reply in the user's language.",
+    )
+
+
+_SYSTEM_PRESETS += (
+    TeamPreset(
+        id="content-planning",
+        label={"zh": "内容策划团队", "en": "Content planning"},
+        description={
+            "zh": "整理素材、提炼方向、规划文案与待审内容。",
+            "en": "Organize supplied materials, find an angle, and plan copy.",
+        },
+        roles=(
+            _role(
+                "brief",
+                "需求澄清",
+                "Brief analyst",
+                "梳理目标、约束和关键问题。",
+                "Summarize the brief, audience, constraints, and open questions.",
+            ),
+            _role(
+                "copy",
+                "内容策划",
+                "Content planner",
+                "拟定文案结构和内容方向。",
+                "Propose content angles and a draft copy outline.",
+            ),
+            _role(
+                "notes",
+                "资料整理",
+                "Material editor",
+                "提取素材要点并整理来源。",
+                "Organize supplied materials and identify sources for key points.",
+            ),
+        ),
+    ),
+    TeamPreset(
+        id="product-delivery",
+        label={"zh": "产品交付团队", "en": "Product delivery"},
+        description={
+            "zh": "从需求澄清、界面拆解到可验收交付。",
+            "en": "Turn a brief into an interface plan and acceptance checklist.",
+        },
+        roles=(
+            _role(
+                "brief",
+                "需求澄清",
+                "Requirements analyst",
+                "梳理目标、约束和关键问题。",
+                "Summarize requirements, constraints, and unresolved questions.",
+            ),
+            _role(
+                "interface",
+                "前端实现",
+                "Frontend planner",
+                "拆解页面结构、状态与交互。",
+                "Propose a text-only interface plan, including states and interaction behavior; do not claim implementation.",
+            ),
+            _role(
+                "review",
+                "交付验收",
+                "Acceptance reviewer",
+                "整理测试项与可验收证据。",
+                "Draft acceptance checks and required evidence; do not claim any tests were run.",
+            ),
+        ),
+    ),
+)
+
+
 class PresetSelectionError(ValueError):
     """An unknown preset or invalid roster choice."""
 

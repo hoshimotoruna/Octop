@@ -291,6 +291,26 @@ class ProjectStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def chat_summaries(self, user_id: str) -> list[dict]:
+        with self.connection() as db:
+            rows = db.execute(
+                """SELECT p.id, p.name,
+                          CASE WHEN p.owner_id = ? THEN 'owner' ELSE 'member' END AS role,
+                          SUBSTR(m.body, 1, 120) AS preview, m.created_at AS activity_at
+                     FROM projects p LEFT JOIN messages m ON m.project_id = p.id AND m.id = (
+                       SELECT recent.id FROM messages recent WHERE recent.project_id = p.id
+                        ORDER BY recent.rowid DESC LIMIT 1
+                     )
+                    WHERE p.owner_id = ? OR EXISTS (
+                        SELECT 1 FROM members member WHERE member.project_id = p.id
+                          AND member.user_id = ?
+                    )
+                    ORDER BY CASE WHEN m.created_at IS NULL THEN 1 ELSE 0 END,
+                             m.rowid DESC, p.name, p.id""",
+                (user_id, user_id, user_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def create(
         self,
         owner_id: str,
@@ -453,6 +473,7 @@ class ProjectStore:
         request_id: str | None = None,
         version_ids: tuple[str, ...] = (),
         delivery: dict | None = None,
+        dispatch: bool | None = None,
     ) -> dict:
         with self.connection(write=True) as db:
             return self._create_message(
@@ -464,6 +485,7 @@ class ProjectStore:
                 request_id=request_id,
                 version_ids=version_ids,
                 delivery=delivery,
+                dispatch=dispatch,
             )
 
     def _create_message(
@@ -477,6 +499,7 @@ class ProjectStore:
         request_id: str | None = None,
         version_ids: tuple[str, ...] = (),
         delivery: dict | None = None,
+        dispatch: bool | None = None,
     ) -> dict:
         """Insert one message and optional task in the caller's transaction."""
         message_id = uuid4().hex
@@ -501,6 +524,7 @@ class ProjectStore:
                 if (
                     original_thread != thread_id
                     or existing["body"] != body
+                    or (dispatch is not None and dispatch != (existing["task_id"] is not None))
                     or attached != version_ids
                     or delivery_spec(db, existing["task_id"]) != delivery
                 ):
@@ -508,7 +532,9 @@ class ProjectStore:
                 return {k: existing[k] for k in ("id", "thread_id", "task_id")}
         if thread_id is not None:
             self._require_thread(db, project_id, thread_id)
-        mention = MENTION.match(body)
+        mention = MENTION.match(body) if dispatch is not False else None
+        if dispatch and mention is None:
+            raise InstructionRequired
         if mention is None and (version_ids or delivery is not None):
             raise AssetError("attachments_require_dispatch")
         root = thread_id or message_id
@@ -574,6 +600,42 @@ class ProjectStore:
                 (project_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def feed(
+        self, project_id: str, user_id: str, before: str | None, limit: int, search: str = ""
+    ) -> dict:
+        with self.connection(snapshot=True) as db:
+            self._visible(db, project_id, user_id)
+            cursor = None
+            if before is not None:
+                self._require_thread(db, project_id, before)
+                cursor = db.execute(
+                    "SELECT rowid FROM messages WHERE project_id = ? AND id = ?",
+                    (project_id, before),
+                ).fetchone()[0]
+            rows = db.execute(
+                """SELECT m.id, m.body, m.author_id, m.created_at, t.id AS task_id, t.expert_id,
+                          r.status, r.result,
+                          (SELECT COUNT(*) FROM messages reply WHERE reply.project_id = m.project_id
+                            AND reply.thread_id = m.id AND reply.id <> m.id) AS reply_count
+                     FROM messages m LEFT JOIN tasks t
+                       ON t.project_id = m.project_id AND t.message_id = m.id"""
+                + LATEST_RUN
+                + """ WHERE m.project_id = ? AND m.id = m.thread_id
+                        AND (CAST(? AS BIGINT) IS NULL OR m.rowid < ?)
+                        AND (? = '' OR LOWER(m.body) LIKE LOWER(?) ESCAPE '!')
+                       ORDER BY m.rowid DESC LIMIT ?""",
+                (
+                    project_id,
+                    cursor,
+                    cursor,
+                    search,
+                    "%" + search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%",
+                    limit + 1,
+                ),
+            ).fetchall()
+        items = [dict(row) for row in rows[:limit]]
+        return {"items": items, "next_before": items[-1]["id"] if len(rows) > limit else None}
 
     def discussion(self, project_id: str, user_id: str, thread_id: str) -> list[dict]:
         with self.connection() as db:

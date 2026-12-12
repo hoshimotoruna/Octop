@@ -3,6 +3,8 @@ import {
   Button,
   Card,
   Checkbox,
+  Drawer,
+  Dropdown,
   Empty,
   Form,
   Input,
@@ -15,8 +17,27 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { MessageSquarePlus, Plus, Users } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  AtSign,
+  Folder,
+  MessageCircle,
+  MoreHorizontal,
+  Package,
+  Paperclip,
+  Plus,
+  Search,
+  Send,
+  Sparkles,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 import { request } from "../../api/request";
@@ -41,7 +62,13 @@ import {
 const base = "/project-workbench/projects";
 const maxRosterBatch = 32;
 type Localize = (zh: string, en: string) => string;
-type Project = { id: string; name: string; role: "owner" | "member" };
+type Project = {
+  id: string;
+  name: string;
+  role: "owner" | "member";
+  preview?: string;
+  activity_at?: number;
+};
 type Group = Project & {
   members: { username: string; role: Project["role"] }[];
   expert_ids: string[];
@@ -82,7 +109,11 @@ type Message = {
   task_id?: string | null;
   status?: string | null;
   result?: string | null;
+  mine?: boolean;
+  reply_count?: number;
 };
+type Feed = { items: Message[]; next_before: string | null };
+const feedPath = (id: string) => projectPath(id) + "/feed";
 type Read<T> = { data?: T; error?: unknown };
 
 const projectPath = (project: string) =>
@@ -272,6 +303,8 @@ function Conversation({
   onSent,
   openTask,
   draft,
+  refresh,
+  onThread,
 }: {
   project: string;
   thread: string | null;
@@ -282,10 +315,18 @@ function Conversation({
   onSent: (id: string) => void;
   openTask: (id: string) => void;
   draft?: ReplyDraft;
+  refresh: number;
+  onThread: (id: string) => void;
 }) {
-  const [text, setText] = useState(
-    draft?.expertId ? "@" + draft.expertId + " " : "",
-  );
+  const [text, setText] = useState("");
+  const [agent, setAgent] = useState(draft?.expertId);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(Boolean(draft?.source));
+  const [history, setHistory] = useState<Feed>();
+  const [historyError, setHistoryError] = useState(false);
+  const historyLoading = useRef(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const forceBottom = useRef(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>();
   const [version, setVersion] = useState(0);
@@ -294,19 +335,84 @@ function Conversation({
   );
   const [format, setFormat] = useState<"md" | "csv">("md");
   const [headers, setHeaders] = useState("");
-  const read = useRead<Message[]>(
+  const discussion = useRead<Message[]>(
     thread ? chatPath(project, thread) : null,
-    version,
+    version + refresh,
     4,
   );
+  const feed = useRead<Feed>(
+    thread ? null : feedPath(project),
+    version + refresh,
+    4,
+  );
+  const readError = thread ? discussion.error : feed.error;
+  const loaded = thread
+    ? discussion.data !== undefined
+    : feed.data !== undefined;
   const action = useAction();
   const pending = useRef(false);
   const attempt = useRef<{ key: string; id: string } | null>(null);
-  const mention = /^\s*@([A-Za-z0-9._-]+)\s/.exec(text);
-  const dispatch = mention !== null && enabled.includes(mention[1]);
-  const withoutInstruction = !!(
-    dispatch && !text.slice(mention[0].length).trim()
-  );
+  const dispatch = agent !== undefined && enabled.includes(agent);
+  const messages = thread
+    ? discussion.data ?? []
+    : [
+        ...new Map(
+          [...(feed.data?.items ?? []), ...(history?.items ?? [])].map(
+            (item) => [item.id, item],
+          ),
+        ).values(),
+      ].reverse();
+  const liveItems = new Map(feed.data?.items.map((item) => [item.id, item]));
+  const visibleMessages = thread
+    ? messages
+    : messages.map((item) => liveItems.get(item.id) ?? item);
+  const cursor = history ? history.next_before : feed.data?.next_before;
+  const newest = messages.at(-1)?.id;
+  const restoreScroll = useRef<number>();
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (node && restoreScroll.current !== undefined) {
+      node.scrollTop += node.scrollHeight - restoreScroll.current;
+      restoreScroll.current = undefined;
+    }
+  }, [history]);
+  useLayoutEffect(() => {
+    if (!scroll.current || !loaded) return;
+    if (forceBottom.current)
+      scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [newest, loaded]);
+  const older = async () => {
+    const signal = action.current?.signal;
+    if (!signal || signal.aborted || !cursor || historyLoading.current) return;
+    historyLoading.current = true;
+    setHistoryError(false);
+    try {
+      const page = await request<Feed>(
+        feedPath(project) + "?before=" + encodeURIComponent(cursor),
+        { signal },
+      );
+      if (!signal.aborted) {
+        restoreScroll.current = scroll.current?.scrollHeight;
+        // Keep the current batch too so a new message cannot open a gap at the seam.
+        setHistory((prev) => ({
+          items: [
+            ...new Map(
+              [
+                ...(feed.data?.items ?? []),
+                ...(prev?.items ?? []),
+                ...page.items,
+              ].map((item) => [item.id, item]),
+            ).values(),
+          ],
+          next_before: page.next_before,
+        }));
+      }
+    } catch {
+      if (!signal.aborted) setHistoryError(true);
+    } finally {
+      historyLoading.current = false;
+    }
+  };
   const source = draft?.source;
   const pinned = source && versionIds.includes(source.id) ? source : undefined;
   const missingExpert = versionIds.length > 0 && !dispatch;
@@ -359,15 +465,16 @@ function Conversation({
   const send = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const signal = action.current?.signal;
-    const body = text.trim();
+    const content = text.trim();
+    const body = dispatch ? "@" + agent + " " + content : content;
     if (
       !signal ||
       signal.aborted ||
-      !body ||
+      !content ||
+      body.length > 4000 ||
       pending.current ||
-      read.error ||
+      readError ||
       missingExpert ||
-      withoutInstruction ||
       invalidHeaders
     )
       return;
@@ -379,7 +486,7 @@ function Conversation({
             : {}),
         }
       : {};
-    const key = JSON.stringify([body, dispatchOptions]);
+    const key = JSON.stringify([body, dispatch, dispatchOptions]);
     if (attempt.current?.key !== key)
       attempt.current = { key, id: makeRequestId() };
     pending.current = true;
@@ -392,13 +499,18 @@ function Conversation({
         {
           body,
           request_id: attempt.current.id,
+          dispatch,
           ...dispatchOptions,
         },
         signal,
       );
       if (signal.aborted) return;
       attempt.current = null;
+      forceBottom.current = true;
       setText("");
+      setAgent(undefined);
+      setOptionsOpen(false);
+      setMentionOpen(false);
       setVersionIds([]);
       setFormat("md");
       setHeaders("");
@@ -413,92 +525,204 @@ function Conversation({
   };
 
   const insertMention = (id: string) => {
-    setText(
-      (previous) =>
-        "@" +
-        id +
-        " " +
-        previous.replace(/^\s*@[A-Za-z0-9._-]+(?=\s|$)\s*/, ""),
+    setAgent(id);
+    setText((previous) =>
+      previous.replace(/(?:^|\s)@[\p{L}\p{N}._-]*$/u, "").trimEnd(),
+    );
+    setMentionOpen(false);
+    textarea.current?.focus();
+  };
+  const textarea = useRef<import("antd/es/input/TextArea").TextAreaRef>(null);
+  const mentionWrap = useRef<HTMLDivElement>(null);
+  const chooser = useRef<HTMLButtonElement>(null);
+  const mentionFilter = /@([\p{L}\p{N}._-]+)$/u.exec(text)?.[1]?.toLowerCase();
+  const matchingAgents = enabled.filter(
+    (id) =>
+      !mentionFilter ||
+      id.toLowerCase().includes(mentionFilter) ||
+      (labels[id] ?? "").toLowerCase().includes(mentionFilter),
+  );
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !mentionWrap.current?.contains(event.target) &&
+        !textarea.current?.resizableTextArea?.textArea?.contains(event.target)
+      )
+        setMentionOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside, true);
+    return () =>
+      document.removeEventListener("pointerdown", closeOutside, true);
+  }, [mentionOpen]);
+  const today = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  const recent = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const day = (value: number) => today.format(new Date(value * 1000));
+  const showBody = (message: Message) => {
+    if (!message.expert_id) return message.body;
+    const mention = /^@([A-Za-z0-9_-]+)(?=\s|$)/.exec(message.body);
+    return mention ? (
+      <>
+        <strong className={styles.mention}>
+          @{labels[message.expert_id] ?? message.expert_id}
+        </strong>
+        {message.body.slice(mention[0].length)}
+      </>
+    ) : (
+      message.body
     );
   };
 
   return (
     <section
-      aria-label={local("讨论内容", "Discussion")}
+      aria-label={
+        thread
+          ? local("讨论内容", "Discussion")
+          : local("群聊消息", "Group messages")
+      }
       className={styles.conversation}
     >
-      <Typography.Title level={5}>
-        {thread
-          ? local("当前讨论", "Discussion")
-          : local("新建讨论", "New discussion")}
-      </Typography.Title>
-      {thread && !read.data && !read.error && <Spin />}
-      {Boolean(read.error) &&
-        errorAlert(read.error, local, () => setVersion((value) => value + 1))}
-      {!thread && (
-        <Typography.Paragraph type="secondary">
-          {local(
-            "第一条消息会开启一条新讨论。",
-            "The first message starts a new discussion.",
-          )}
-        </Typography.Paragraph>
-      )}
-      {read.data && (
+      {!loaded && !readError && <Spin />}
+      {Boolean(readError) &&
+        errorAlert(readError, local, () => setVersion((value) => value + 1))}
+      {loaded && !readError && (
         <div
           className={styles.messages}
           role="log"
           aria-label={local("消息记录", "Message history")}
           aria-live="off"
+          ref={scroll}
+          onScroll={(event) => {
+            const node = event.currentTarget;
+            forceBottom.current =
+              node.scrollHeight - node.clientHeight - node.scrollTop < 72;
+          }}
         >
-          {read.data.map((message) => (
-            <article className={styles.message} key={message.id}>
-              <div className={styles.messageMeta}>
-                <Typography.Text strong>{message.author}</Typography.Text>
-                <Typography.Text type="secondary">
-                  {time.format(new Date(message.created_at * 1000))}
-                </Typography.Text>
-              </div>
-              <div className={styles.messageText}>{message.body}</div>
-              {message.expert_id && message.status && (
-                <aside className={styles.outcome}>
-                  <Space size={4} wrap>
-                    <Typography.Text strong>
-                      {labels[message.expert_id] ?? message.expert_id}
-                    </Typography.Text>
-                    {taskStatus(message.status, local)}
-                    {message.task_id && (
+          <div className={styles.chatWidth}>
+            {cursor && (
+              <Button className={styles.loadOlder} onClick={() => void older()}>
+                {local("加载更早消息", "Load older messages")}
+              </Button>
+            )}
+            {historyError && (
+              <Alert
+                type="warning"
+                message={local(
+                  "暂时无法加载较早消息。",
+                  "Older messages could not be loaded.",
+                )}
+              />
+            )}
+            {!messages.length && (
+              <Empty
+                description={local(
+                  "发第一条消息，或 @ 群里的智能体。",
+                  "Send the first message or @ an agent.",
+                )}
+              />
+            )}
+            {visibleMessages.map((message, index) => (
+              <div key={message.id}>
+                {!thread &&
+                  (index === 0 ||
+                    day(messages[index - 1].created_at) !==
+                      day(message.created_at)) && (
+                    <div className={styles.dateLine}>
+                      {day(message.created_at)}
+                    </div>
+                  )}
+                <article
+                  className={message.mine ? styles.ownMessage : styles.message}
+                >
+                  <span className={styles.personAvatar} aria-hidden>
+                    {Array.from(message.author)[0]?.toUpperCase()}
+                  </span>
+                  <div className={styles.messageInner}>
+                    <div className={styles.messageMeta}>
+                      <strong>{message.author}</strong>
+                      <time
+                        dateTime={new Date(
+                          message.created_at * 1000,
+                        ).toISOString()}
+                        title={recent}
+                      >
+                        {time.format(new Date(message.created_at * 1000))}
+                      </time>
+                    </div>
+                    <div className={styles.messageText}>
+                      {showBody(message)}
+                    </div>
+                    {!thread && (
                       <Button
                         type="link"
                         size="small"
-                        onClick={() => {
-                          if (message.task_id) openTask(message.task_id);
-                        }}
+                        className={styles.replyLink}
+                        icon={<MessageCircle size={14} />}
+                        onClick={() => onThread(message.id)}
                       >
-                        {local("查看任务", "View task")}
+                        {message.reply_count
+                          ? local(
+                              message.reply_count + " 条回复",
+                              message.reply_count +
+                                (message.reply_count === 1
+                                  ? " reply"
+                                  : " replies"),
+                            )
+                          : local("回复", "Reply")}
                       </Button>
                     )}
-                  </Space>
-                  {message.result && (
-                    <div className={styles.messageText}>{message.result}</div>
-                  )}
-                  {message.status === "failed" && (
-                    <Typography.Text type="secondary">
-                      {local(
-                        "派单未成功，可打开任务查看执行记录。",
-                        "Dispatch failed. Open the task to view its runs.",
-                      )}
-                    </Typography.Text>
-                  )}
-                </aside>
-              )}
-            </article>
-          ))}
+                    {message.expert_id && message.status && (
+                      <aside className={styles.outcome}>
+                        <div className={styles.outcomeHead}>
+                          <Sparkles size={16} />
+                          <strong>
+                            {labels[message.expert_id] ?? message.expert_id}
+                          </strong>
+                          {taskStatus(message.status, local)}
+                        </div>
+                        {message.result && (
+                          <details className={styles.result}>
+                            <summary>
+                              {local("查看执行结果", "View result")}
+                            </summary>
+                            <div>{message.result}</div>
+                          </details>
+                        )}
+                        {message.task_id && (
+                          <Button
+                            type="link"
+                            size="small"
+                            onClick={() => openTask(message.task_id!)}
+                          >
+                            {local("查看任务", "View task")}
+                          </Button>
+                        )}
+                        {message.status === "failed" && (
+                          <p>
+                            {local(
+                              "派单未成功，可打开任务查看执行记录。",
+                              "Dispatch failed. Open the task to view its runs.",
+                            )}
+                          </p>
+                        )}
+                      </aside>
+                    )}
+                  </div>
+                </article>
+              </div>
+            ))}
+          </div>
         </div>
       )}
-      {(!thread || read.data) && (
+      {loaded && !readError && (
         <form
           onSubmit={(event) => void send(event)}
-          className={styles.composer}
+          className={styles.composer + " " + styles.chatWidth}
         >
           {(pinned || missingExpert) && (
             <Alert
@@ -532,19 +756,74 @@ function Conversation({
               }
             />
           )}
-          <Input.TextArea
-            aria-label={local("消息", "Message")}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            disabled={sending}
-            rows={3}
-            maxLength={4000}
-            placeholder={local(
-              "写消息，或 @智能体派单",
-              "Write a message or @ an agent",
-            )}
-          />
           {dispatch && (
+            <span className={styles.selectedMention}>
+              <AtSign size={15} />
+              {labels[agent!] ?? agent}
+              <Button
+                type="text"
+                size="small"
+                icon={<X size={14} />}
+                aria-label={local("取消派单模式", "Switch to message mode")}
+                onClick={() => {
+                  setAgent(undefined);
+                  setOptionsOpen(false);
+                  textarea.current?.focus();
+                }}
+              />
+            </span>
+          )}
+          <Input.TextArea
+            ref={textarea}
+            aria-label={
+              thread
+                ? local("回复消息", "Reply message")
+                : local("消息", "Message")
+            }
+            value={text}
+            onChange={(event) => {
+              const value = event.target.value;
+              setText(value);
+              if (!dispatch && enabled.length)
+                setMentionOpen(/(?:^|\s)@[\p{L}\p{N}._-]*$/u.test(value));
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && mentionOpen) {
+                event.stopPropagation();
+                setMentionOpen(false);
+              } else if (event.key === "ArrowDown" && mentionOpen) {
+                event.preventDefault();
+                mentionWrap.current
+                  ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+                  ?.focus();
+              }
+            }}
+            onPressEnter={(event) => {
+              if (
+                event.shiftKey ||
+                event.nativeEvent.isComposing ||
+                mentionOpen
+              )
+                return;
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }}
+            disabled={sending}
+            autoSize={{ minRows: 2, maxRows: 5 }}
+            maxLength={dispatch ? 3999 - agent!.length : 4000}
+            placeholder={
+              dispatch
+                ? local(
+                    "写下要交给智能体的任务…",
+                    "Describe the task for this agent…",
+                  )
+                : local(
+                    "写消息，输入 @ 选择智能体…",
+                    "Write a message, or type @ to select an agent…",
+                  )
+            }
+          />
+          {dispatch && (optionsOpen || versionIds.length > 0) && (
             <div className={styles.dispatchOptions}>
               <Select
                 mode="multiple"
@@ -609,34 +888,115 @@ function Conversation({
           )}
           <div className={styles.composerActions}>
             {enabled.length > 0 && (
-              <Select<string | null>
-                aria-label={local("@智能体", "@ an agent")}
-                placeholder={local("@智能体", "@ an agent")}
-                options={enabled.map((id) => ({
-                  value: id,
-                  label: labels[id] ?? id,
-                }))}
-                value={null}
-                disabled={sending}
-                onSelect={(id) => {
-                  if (id !== null) insertMention(id);
+              <div
+                ref={mentionWrap}
+                className={styles.mentionWrap}
+                onKeyDown={(event) => {
+                  if (!mentionOpen) return;
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setMentionOpen(false);
+                    chooser.current?.focus();
+                  } else if (
+                    event.key === "ArrowDown" ||
+                    event.key === "ArrowUp"
+                  ) {
+                    event.preventDefault();
+                    const items = Array.from(
+                      mentionWrap.current?.querySelectorAll<HTMLButtonElement>(
+                        '[role="menuitem"]',
+                      ) ?? [],
+                    );
+                    const current = items.indexOf(
+                      document.activeElement as HTMLButtonElement,
+                    );
+                    const next =
+                      current < 0
+                        ? event.key === "ArrowDown"
+                          ? 0
+                          : items.length - 1
+                        : (current +
+                            (event.key === "ArrowDown"
+                              ? 1
+                              : items.length - 1)) %
+                          items.length;
+                    items[next]?.focus();
+                  }
                 }}
-                className={styles.expertSelect}
+              >
+                <button
+                  type="button"
+                  ref={chooser}
+                  className={styles.mentionButton}
+                  aria-label={local("@智能体", "@ an agent")}
+                  aria-haspopup="menu"
+                  aria-expanded={mentionOpen}
+                  disabled={sending}
+                  onClick={() => setMentionOpen(!mentionOpen)}
+                >
+                  <AtSign size={16} /> {local("智能体", "Agent")}
+                </button>
+                {mentionOpen && (
+                  <div
+                    role="menu"
+                    aria-label={local("选择群内智能体", "Choose a group agent")}
+                    className={styles.mentionMenu}
+                  >
+                    <small>
+                      {local(
+                        "选择一位群内智能体来派单",
+                        "Select a group agent to create a task",
+                      )}
+                    </small>
+                    {matchingAgents.map((id) => (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        key={id}
+                        onClick={() => insertMention(id)}
+                      >
+                        <Sparkles size={15} /> {labels[id] ?? id}
+                      </button>
+                    ))}
+                    {!matchingAgents.length && (
+                      <small>
+                        {local("没有匹配的智能体", "No matching agent")}
+                      </small>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {dispatch && (
+              <Button
+                type="text"
+                icon={<Paperclip size={16} />}
+                aria-label={local(
+                  "任务资料与交付格式",
+                  "Task sources and delivery format",
+                )}
+                aria-expanded={optionsOpen}
+                onClick={() => setOptionsOpen(!optionsOpen)}
               />
             )}
+            <span className={styles.sendMode}>
+              {dispatch
+                ? local("执行结果回到原讨论", "Results return to this thread")
+                : local("只发消息，不执行任务", "Sends a message only")}
+            </span>
             <Button
-              aria-label={local("发送", "Send")}
               htmlType="submit"
               type="primary"
-              disabled={
-                !text.trim() ||
-                invalidHeaders ||
-                missingExpert ||
-                withoutInstruction
-              }
+              icon={<Send size={15} />}
+              disabled={!text.trim() || invalidHeaders || missingExpert}
               loading={sending}
             >
-              {local("发送", "Send")}
+              {dispatch
+                ? local("创建任务", "Create task")
+                : thread
+                ? local("发送回复", "Send reply")
+                : local("发送消息", "Send message")}
             </Button>
           </div>
           {Boolean(error) && (
@@ -872,6 +1232,102 @@ function GroupSettings({
   );
 }
 
+function MessageSearch({
+  project,
+  local,
+  onChoose,
+}: {
+  project: string;
+  local: Localize;
+  onChoose: (id: string) => void;
+}) {
+  const [input, setInput] = useState("");
+  const [query, setQuery] = useState("");
+
+  return (
+    <div className={styles.inlineSearch}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          setQuery(input.trim());
+        }}
+      >
+        <Input
+          aria-label={local(
+            "搜索群内主消息",
+            "Search top-level group messages",
+          )}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          maxLength={120}
+          autoFocus
+          placeholder={local("输入关键词", "Enter a keyword")}
+        />
+        <Button htmlType="submit" icon={<Search size={16} />}>
+          {local("搜索", "Search")}
+        </Button>
+      </form>
+      {query && (
+        <MessageSearchResults
+          key={query}
+          project={project}
+          query={query}
+          local={local}
+          onChoose={onChoose}
+        />
+      )}
+    </div>
+  );
+}
+function MessageSearchResults({
+  project,
+  query,
+  local,
+  onChoose,
+}: {
+  project: string;
+  query: string;
+  local: Localize;
+  onChoose: (id: string) => void;
+}) {
+  const read = useRead<Feed>(
+    feedPath(project) + "?q=" + encodeURIComponent(query),
+  );
+  return (
+    <>
+      <p>{local("主消息搜索：", "Top-level results for: ") + query}</p>
+      {read.error !== undefined && (
+        <Alert type="error" message={errorMessage(read.error, local)} />
+      )}
+      {!read.data && !read.error && <Spin />}
+      {read.data?.items.length === 0 && (
+        <Empty
+          description={local("没有匹配的消息。", "No matching messages.")}
+        />
+      )}
+      {read.data?.items.map((item) => (
+        <button
+          className={styles.searchResult}
+          type="button"
+          key={item.id}
+          onClick={() => onChoose(item.id)}
+        >
+          <strong>{item.author}</strong>
+          <span>{item.body}</span>
+        </button>
+      ))}
+      {read.data?.next_before && (
+        <Typography.Text type="secondary">
+          {local(
+            "只显示最新匹配，请缩小关键词范围。",
+            "Showing the latest matches. Try a more specific keyword.",
+          )}
+        </Typography.Text>
+      )}
+    </>
+  );
+}
+
 function ActiveGroup({
   project,
   thread,
@@ -882,6 +1338,7 @@ function ActiveGroup({
   local,
   locale,
   peopleVersion,
+  onActivity,
 }: {
   project: string;
   thread: string | null;
@@ -892,10 +1349,13 @@ function ActiveGroup({
   local: Localize;
   locale: "zh" | "en";
   peopleVersion: number;
+  onActivity: () => void;
 }) {
   const [groupVersion, setGroupVersion] = useState(0);
   const [threadVersion, setThreadVersion] = useState(0);
   const [draft, setDraft] = useState<ReplyDraft>();
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const openDraft = (request: Omit<ReplyDraft, "key">) => {
     setDraft({ ...request, key: makeRequestId() });
     selectThread(request.threadId);
@@ -906,11 +1366,6 @@ function ActiveGroup({
   };
   const matchingDraft = draft?.threadId === thread ? draft : undefined;
   const group = useRead<Group>(projectPath(project), groupVersion);
-  const threads = useRead<Message[]>(
-    group.data ? chatPath(project) : null,
-    threadVersion,
-    8,
-  );
   const experts = useRead<Expert[]>(group.data ? "/experts" : null);
   if (group.error)
     return errorAlert(group.error, local, () =>
@@ -930,93 +1385,166 @@ function ActiveGroup({
 
   return (
     <div className={styles.active}>
-      <div className={styles.groupHeading}>
-        <Typography.Title level={3}>{groupData.name}</Typography.Title>
-        <Space size={[8, 8]} wrap>
-          {groupData.role === "owner" && (
-            <Link to={"/projects/chief?project=" + encodeURIComponent(project)}>
-              {local("助理", "Assistant")}
-            </Link>
-          )}
-          <a href={publicUrl("/workspace") + "?" + legacySearch.toString()}>
-            {local("旧版工作台", "Legacy workbench")}
-          </a>
-        </Space>
-      </div>
+      <header className={styles.groupHeader}>
+        <span className={styles.groupAvatar}>
+          <Package size={21} aria-hidden />
+        </span>
+        <div className={styles.headerName}>
+          <Typography.Title level={3}>{groupData.name}</Typography.Title>
+          <small>
+            {local(
+              groupData.members.length +
+                " 位成员 · " +
+                groupData.expert_ids.length +
+                " 个智能体",
+              groupData.members.length +
+                " members · " +
+                groupData.expert_ids.length +
+                " agents",
+            )}
+          </small>
+        </div>
+        <div className={styles.headerTools}>
+          <Button
+            className={styles.memberStack}
+            onClick={() => setMembersOpen(true)}
+            aria-label={local("查看群成员", "View group members")}
+          >
+            {groupData.members.slice(0, 3).map((member, index) => (
+              <span key={index} className={styles.personAvatar} aria-hidden>
+                {Array.from(member.username)[0]?.toUpperCase()}
+              </span>
+            ))}
+            {groupData.expert_ids.length > 0 && (
+              <span className={styles.personAvatar} aria-hidden>
+                <Sparkles size={12} />
+              </span>
+            )}
+          </Button>
+          <Button
+            type="text"
+            icon={<Search size={18} />}
+            aria-label={local("搜索本群消息", "Search group messages")}
+            onClick={() => setSearchOpen(true)}
+          />
+          <Dropdown
+            trigger={["click"]}
+            menu={{
+              items: [
+                {
+                  key: "sessions",
+                  label: local("智能体会话", "Agent sessions"),
+                },
+                { key: "plans", label: local("助理分工", "Assistant plans") },
+                { key: "goals", label: local("分阶段目标", "Phased goals") },
+                ...(groupData.role === "owner"
+                  ? [
+                      {
+                        key: "assistant",
+                        label: (
+                          <Link
+                            to={
+                              "/projects/chief?project=" +
+                              encodeURIComponent(project)
+                            }
+                          >
+                            {local("助理", "Assistant")}
+                          </Link>
+                        ),
+                      },
+                    ]
+                  : []),
+                {
+                  key: "legacy",
+                  label: (
+                    <a
+                      href={
+                        publicUrl("/workspace") + "?" + legacySearch.toString()
+                      }
+                    >
+                      {local("旧版工作台", "Legacy workbench")}
+                    </a>
+                  ),
+                },
+              ],
+              onClick: ({ key }) => {
+                if (key === "sessions" || key === "plans" || key === "goals")
+                  navigateView(key);
+              },
+            }}
+          >
+            <Button
+              type="text"
+              icon={<MoreHorizontal size={20} />}
+              aria-label={local("更多群聊操作", "More group actions")}
+            />
+          </Dropdown>
+        </div>
+      </header>
       <Tabs
+        className={styles.mainTabs}
         activeKey={view}
         destroyOnHidden
-        onChange={(key) => {
-          setDraft(undefined);
-          navigateView(key as ProjectView);
-        }}
+        renderTabBar={() => (
+          <nav
+            className={styles.chatTabs}
+            role="tablist"
+            aria-label={local("群聊页面", "Group views")}
+          >
+            {(
+              [
+                ["discussion", "聊天", "Chat", MessageCircle],
+                ["tasks", "任务", "Tasks", Send],
+                ["assets", "资料与成果", "Files and artifacts", Folder],
+              ] as const
+            ).map(([id, zh, en, Icon]) => (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === id}
+                key={id}
+                aria-current={view === id ? "page" : undefined}
+                onClick={() => {
+                  setDraft(undefined);
+                  if (thread && id === "discussion") selectThread(null);
+                  else navigateView(id);
+                }}
+              >
+                <Icon size={16} aria-hidden /> {local(zh, en)}
+              </button>
+            ))}
+            {view === "sessions" && (
+              <span>{local("智能体会话", "Agent sessions")}</span>
+            )}
+            {view === "plans" && (
+              <span>{local("助理分工", "Assistant plans")}</span>
+            )}
+            {view === "goals" && (
+              <span>{local("分阶段目标", "Phased goals")}</span>
+            )}
+          </nav>
+        )}
         items={[
           {
             key: "discussion",
-            label: local("讨论", "Discussion"),
+            label: local("聊天", "Chat"),
             children:
               view === "discussion" ? (
-                <>
-                  <GroupSettings
-                    group={groupData}
-                    peopleVersion={peopleVersion}
-                    experts={catalog}
-                    local={local}
-                    locale={locale}
-                    reload={() => setGroupVersion((value) => value + 1)}
-                  />
-                  <div className={styles.discussionGrid}>
-                    <nav
-                      className={styles.threads}
-                      aria-label={local("讨论列表", "Discussions")}
-                    >
-                      <Button
-                        icon={<MessageSquarePlus size={16} />}
-                        block
-                        onClick={() => openThread(null)}
-                      >
-                        {local("新建讨论", "New discussion")}
-                      </Button>
-                      {!threads.data && !threads.error && <Spin size="small" />}
-                      {Boolean(threads.error) &&
-                        errorAlert(threads.error, local, () =>
-                          setThreadVersion((value) => value + 1),
-                        )}
-                      {threads.data?.length === 0 && (
-                        <Typography.Text type="secondary">
-                          {local("还没有讨论", "No discussions yet")}
-                        </Typography.Text>
-                      )}
-                      {threads.data?.map((item) => (
-                        <Button
-                          className={styles.thread}
-                          key={item.id}
-                          aria-current={item.id === thread ? "page" : undefined}
-                          type={item.id === thread ? "primary" : "text"}
-                          onClick={() => openThread(item.id)}
-                        >
-                          {item.body.split("\n", 1)[0]}
-                        </Button>
-                      ))}
-                    </nav>
-                    <Conversation
-                      key={(thread ?? "new") + ":" + (matchingDraft?.key ?? "")}
-                      draft={matchingDraft}
-                      project={project}
-                      thread={thread}
-                      enabled={groupData.expert_ids}
-                      experts={catalog}
-                      local={local}
-                      locale={locale}
-                      openTask={(id) => navigateView("tasks", id)}
-                      onSent={(id) => {
-                        setThreadVersion((value) => value + 1);
-                        if (matchingDraft) setDraft(undefined);
-                        if (id !== thread) selectThread(id);
-                      }}
-                    />
-                  </div>
-                </>
+                <Conversation
+                  project={project}
+                  thread={null}
+                  enabled={groupData.expert_ids}
+                  experts={catalog}
+                  local={local}
+                  locale={locale}
+                  refresh={threadVersion}
+                  onThread={openThread}
+                  openTask={(id) => navigateView("tasks", id)}
+                  onSent={() => {
+                    setThreadVersion((value) => value + 1);
+                    onActivity();
+                  }}
+                />
               ) : null,
           },
           {
@@ -1099,6 +1627,71 @@ function ActiveGroup({
           },
         ]}
       />
+      <Drawer
+        rootClassName={styles.sideDrawer}
+        title={local("成员与智能体", "Members and agents")}
+        width="min(440px, 100vw)"
+        open={membersOpen}
+        onClose={() => setMembersOpen(false)}
+        destroyOnHidden
+      >
+        <GroupSettings
+          group={groupData}
+          peopleVersion={peopleVersion}
+          experts={catalog}
+          local={local}
+          locale={locale}
+          reload={() => setGroupVersion((value) => value + 1)}
+        />
+      </Drawer>
+      <Drawer
+        rootClassName={styles.sideDrawer}
+        title={local("讨论串", "Thread")}
+        width="min(470px, 100vw)"
+        open={Boolean(thread) && view === "discussion"}
+        onClose={() => openThread(null)}
+        destroyOnHidden
+      >
+        {thread && view === "discussion" && (
+          <Conversation
+            key={thread + ":" + (matchingDraft?.key ?? "")}
+            draft={matchingDraft}
+            project={project}
+            thread={thread}
+            enabled={groupData.expert_ids}
+            experts={catalog}
+            locale={locale}
+            local={local}
+            refresh={threadVersion}
+            onThread={openThread}
+            openTask={(id) => navigateView("tasks", id)}
+            onSent={() => {
+              setThreadVersion((value) => value + 1);
+              if (matchingDraft) setDraft(undefined);
+              onActivity();
+            }}
+          />
+        )}
+      </Drawer>
+      <Drawer
+        rootClassName={styles.sideDrawer}
+        title={local("搜索本群消息", "Search group messages")}
+        width="min(420px, 100vw)"
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        destroyOnHidden
+      >
+        {searchOpen && (
+          <MessageSearch
+            project={project}
+            local={local}
+            onChoose={(id) => {
+              setSearchOpen(false);
+              openThread(id);
+            }}
+          />
+        )}
+      </Drawer>
     </div>
   );
 }
@@ -1116,20 +1709,31 @@ export default function ProjectGroups() {
       ? (selectedView as keyof typeof viewParams)
       : "discussion";
   const creating = search.get("new") === "1";
-  const [name, setName] = useState<string | null>(null);
+  const [names, setNames] = useState<{ custom?: string; preset?: string }>({});
   const [initialExperts, setInitialExperts] = useState<string[]>([]);
   const [invitedFriends, setInvitedFriends] = useState<string[]>([]);
+  const [groupQuery, setGroupQuery] = useState("");
+  const [pickQuery, setPickQuery] = useState("");
+  const [pickFilter, setPickFilter] = useState<"all" | "agents" | "friends">(
+    "all",
+  );
+  const [localAgents, setLocalAgents] = useState<
+    { id: string; name: string; instructions: string }[]
+  >([]);
+  const [agentDraftOpen, setAgentDraftOpen] = useState(false);
+  const [agentDraftName, setAgentDraftName] = useState("");
+  const [agentDraftText, setAgentDraftText] = useState("");
   const [peopleOpen, setPeopleOpen] = useState(false);
   const [peopleVersion, setPeopleVersion] = useState(0);
   const [joinedVersion, setJoinedVersion] = useState(0);
-  const [mode, setMode] = useState<"custom" | "preset">("custom");
+  const [mode, setMode] = useState<"custom" | "preset">("preset");
   const [presetId, setPresetId] = useState<string>();
   const [presetRoles, setPresetRoles] = useState<string[]>();
   const [presetVersion, setPresetVersion] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
   const [version, setVersion] = useState(0);
-  const groups = useRead<Project[]>(base, version);
+  const groups = useRead<Project[]>(base + "?chat_summary=true", version, 12);
   const catalog = useRead<Expert[]>(creating ? "/experts" : null);
   const friends = useRead<Friend[]>(
     creating ? friendsPath : null,
@@ -1142,17 +1746,21 @@ export default function ProjectGroups() {
   const preset =
     presets.data?.find((item) => item.id === presetId) ?? presets.data?.[0];
   const groupName =
-    name ?? (mode === "preset" ? preset?.label[locale] ?? "" : "");
+    names[mode] ?? (mode === "preset" ? preset?.label[locale] ?? "" : "");
   const roleIds = (preset?.roles ?? [])
     .map((role) => role.id)
     .filter((id) => presetRoles === undefined || presetRoles.includes(id));
   const validPreset =
     mode === "custom" || Boolean(preset && roleIds.length && !presets.error);
   const resetCreate = () => {
-    setName(null);
+    setNames({});
+    setLocalAgents([]);
+    setAgentDraftOpen(false);
+    setPickFilter("all");
+    setPickQuery("");
     setInitialExperts([]);
     setInvitedFriends([]);
-    setMode("custom");
+    setMode("preset");
     setPresetId(undefined);
     setPresetRoles(undefined);
     setError(undefined);
@@ -1211,6 +1819,14 @@ export default function ProjectGroups() {
         {
           name: groupName.trim(),
           expert_ids: initialExperts,
+          ...(localAgents.length
+            ? {
+                agents: localAgents.map(({ name, instructions }) => ({
+                  name,
+                  instructions,
+                })),
+              }
+            : {}),
           ...selection,
           ...(invitedFriends.length ? { friend_ids: invitedFriends } : {}),
         },
@@ -1228,26 +1844,210 @@ export default function ProjectGroups() {
     }
   };
 
+  const accepted = friendOptions(friends.data ?? []);
+  const agentChoices = (catalog.data ?? []).map((item) => ({
+    value: item.id,
+    label: expertName(item, locale),
+  }));
+  const keepRoles = mode === "preset" ? roleIds.length : 0;
+  const newAgentCount = keepRoles + initialExperts.length + localAgents.length;
+  const q = pickQuery.trim().toLocaleLowerCase();
+  const matches = (text: string) => text.toLocaleLowerCase().includes(q);
+  const toggle = (items: string[], id: string, checked: boolean) =>
+    checked ? [...items, id] : items.filter((item) => item !== id);
+  const labelFor = (items: { value: string; label: string }[], id: string) =>
+    items.find((item) => item.value === id)?.label ?? id;
+  const rosterItem = (
+    id: string,
+    label: string,
+    remove: () => void,
+    kind: "agent" | "friend",
+    details?: string,
+  ) => (
+    <li key={kind + id}>
+      <span className={styles.personAvatar} aria-hidden>
+        {kind === "agent" ? (
+          <Sparkles size={16} />
+        ) : (
+          Array.from(label)[0]?.toUpperCase()
+        )}
+      </span>
+      <div>
+        <strong>{label}</strong>
+        {details && <small>{details}</small>}
+      </div>
+      <Button
+        type="text"
+        icon={<X size={16} />}
+        disabled={submitting}
+        aria-label={local("移除 " + label, "Remove " + label)}
+        onClick={remove}
+      />
+    </li>
+  );
+  const peoplePicker = (
+    <div className={styles.rosterPicker}>
+      <Input
+        aria-label={local("搜索好友和智能体", "Search friends and agents")}
+        prefix={<Search size={15} />}
+        value={pickQuery}
+        onChange={(event) => setPickQuery(event.target.value)}
+        placeholder={local("搜索姓名或角色", "Search names or roles")}
+      />
+      <Segmented
+        size="small"
+        aria-label={local("筛选成员类型", "Filter participant type")}
+        value={pickFilter}
+        options={[
+          { value: "all", label: local("全部", "All") },
+          { value: "agents", label: local("智能体", "Agents") },
+          { value: "friends", label: local("好友", "Friends") },
+        ]}
+        onChange={(value) =>
+          setPickFilter(
+            value === "agents" || value === "friends" ? value : "all",
+          )
+        }
+      />
+      {pickFilter !== "friends" && (
+        <section>
+          <h4>{local("目录智能体", "Catalog agents")}</h4>
+          {agentChoices
+            .filter((item) => matches(item.label) || matches(item.value))
+            .map((item) => (
+              <Checkbox
+                className={styles.choice}
+                key={item.value}
+                checked={initialExperts.includes(item.value)}
+                disabled={
+                  submitting ||
+                  (initialExperts.length >= maxRosterBatch &&
+                    !initialExperts.includes(item.value))
+                }
+                onChange={(event) =>
+                  setInitialExperts((prev) =>
+                    toggle(prev, item.value, event.target.checked),
+                  )
+                }
+              >
+                {item.label}
+              </Checkbox>
+            ))}
+          {!catalog.data && !catalog.error && <Spin size="small" />}
+          {Boolean(catalog.error) && (
+            <p>
+              {local(
+                "暂时无法读取智能体目录。可先建群。",
+                "The catalog is unavailable. You can still create a group.",
+              )}
+            </p>
+          )}
+          {catalog.data &&
+            !agentChoices.some(
+              (item) => matches(item.label) || matches(item.value),
+            ) && (
+              <p>
+                {local("没有匹配的目录智能体。", "No matching catalog agents.")}
+              </p>
+            )}
+          <Button
+            type="link"
+            icon={<Plus size={15} />}
+            disabled={submitting || localAgents.length >= 8}
+            onClick={() => {
+              setAgentDraftName("");
+              setAgentDraftText("");
+              setAgentDraftOpen(true);
+            }}
+          >
+            {local("创建智能体", "Create agent")}
+          </Button>
+        </section>
+      )}
+      {pickFilter !== "agents" && (
+        <section>
+          <h4>{local("已接受的好友", "Accepted friends")}</h4>
+          {accepted
+            .filter((item) => matches(item.label))
+            .map((item) => (
+              <Checkbox
+                className={styles.choice}
+                key={item.value}
+                checked={invitedFriends.includes(item.value)}
+                disabled={
+                  submitting ||
+                  (invitedFriends.length >= maxFriendBatch &&
+                    !invitedFriends.includes(item.value))
+                }
+                onChange={(event) =>
+                  setInvitedFriends((prev) =>
+                    toggle(prev, item.value, event.target.checked),
+                  )
+                }
+              >
+                {item.label}
+              </Checkbox>
+            ))}
+          {!friends.data && !friends.error && <Spin size="small" />}
+          {Boolean(friends.error) && (
+            <p>
+              {local(
+                "暂时无法打开好友列表。可建群后再邀请。",
+                "Friends are unavailable. Invite them after creating the group.",
+              )}
+            </p>
+          )}
+          {friends.data && !accepted.some((item) => matches(item.label)) && (
+            <p>
+              {local("没有匹配的已接受好友。", "No matching accepted friends.")}
+            </p>
+          )}
+        </section>
+      )}
+    </div>
+  );
+  const nameConflict =
+    localAgents.some((item) => item.name === agentDraftName.trim()) ||
+    (mode === "preset" &&
+      preset?.roles.some(
+        (role) =>
+          roleIds.includes(role.id) &&
+          role.label[locale] === agentDraftName.trim(),
+      ));
+  const [listOpen, setListOpen] = useState(false);
+
   return (
     <main className={styles.page}>
-      <aside className={styles.groups}>
+      <aside
+        className={
+          styles.groups +
+          (project && !listOpen ? " " + styles.hideMobileList : "")
+        }
+      >
         <div className={styles.groupHeading}>
           <Typography.Title level={4}>
-            <Users size={18} aria-hidden /> {local("群聊", "Group chats")}
+            {local("群聊", "Group chats")}
           </Typography.Title>
+          <Button
+            icon={<Plus size={16} />}
+            onClick={openCreate}
+            disabled={!groups.data}
+          >
+            {local("新建群聊", "New group chat")}
+          </Button>
         </div>
-        <Button
-          type="primary"
-          icon={<Plus size={16} />}
-          block
-          onClick={openCreate}
-          disabled={!groups.data}
-        >
-          {local("新建群聊", "New group chat")}
-        </Button>
-        <Button block onClick={() => setPeopleOpen(true)}>
-          {local("好友与邀请", "Friends and invitations")}
-        </Button>
+        <Input
+          prefix={<Search size={15} />}
+          aria-label={local("搜索群聊", "Search group chats")}
+          allowClear
+          value={groupQuery}
+          onChange={(event) => setGroupQuery(event.target.value)}
+          placeholder={local("搜索群聊", "Search group chats")}
+        />
+        <small className={styles.groupListCaption}>
+          {local("全部群聊", "All groups")}
+          <span>{groups.data?.length ?? ""}</span>
+        </small>
         {!groups.data && !groups.error && <Spin size="small" />}
         {Boolean(groups.error) &&
           errorAlert(
@@ -1263,25 +2063,89 @@ export default function ProjectGroups() {
           aria-label={local("已加入的群聊", "Joined group chats")}
           className={styles.groupList}
         >
-          {groups.data?.map((item) => (
-            <Button
-              key={item.id}
-              className={styles.thread}
-              aria-current={item.id === project ? "page" : undefined}
-              type={item.id === project ? "primary" : "text"}
-              onClick={() => select(item.id)}
-            >
-              {item.name}
-            </Button>
-          ))}
+          {groups.data
+            ?.filter((item) =>
+              item.name
+                .toLocaleLowerCase()
+                .includes(groupQuery.trim().toLocaleLowerCase()),
+            )
+            .map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                className={styles.groupRow}
+                aria-label={item.name}
+                aria-current={item.id === project ? "page" : undefined}
+                onClick={() => {
+                  setListOpen(false);
+                  select(item.id);
+                }}
+              >
+                <span className={styles.groupAvatar} aria-hidden>
+                  <Package size={18} />
+                </span>
+                <span className={styles.groupRowText}>
+                  <strong>{item.name}</strong>
+                  <small>
+                    {item.preview || local("还没有消息", "No messages yet")}
+                  </small>
+                </span>
+                {item.activity_at && (
+                  <time
+                    dateTime={new Date(item.activity_at * 1000).toISOString()}
+                  >
+                    {new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", {
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    }).format(new Date(item.activity_at * 1000))}
+                  </time>
+                )}
+              </button>
+            ))}
+          {groupQuery &&
+            groups.data &&
+            !groups.data.some((item) =>
+              item.name
+                .toLocaleLowerCase()
+                .includes(groupQuery.trim().toLocaleLowerCase()),
+            ) && (
+              <Typography.Text type="secondary">
+                {local("没有匹配的群聊。", "No matching groups.")}
+              </Typography.Text>
+            )}
         </nav>
+        <Button
+          className={styles.friendsEntry}
+          type="text"
+          icon={<Users size={16} />}
+          onClick={() => setPeopleOpen(true)}
+        >
+          {local("好友与邀请", "Friends and invitations")}
+        </Button>
       </aside>
       <div className={styles.main}>
+        {project && (
+          <Button
+            className={styles.mobileGroups}
+            type="text"
+            icon={<MessageCircle size={16} />}
+            aria-expanded={listOpen}
+            onClick={() => setListOpen(!listOpen)}
+          >
+            {local(
+              listOpen ? "收起群聊列表" : "群聊列表",
+              listOpen ? "Hide group list" : "Group list",
+            )}
+          </Button>
+        )}
         {project ? (
           <ActiveGroup
             key={project + ":" + joinedVersion}
             project={project}
             peopleVersion={peopleVersion}
+            onActivity={() => setVersion((value) => value + 1)}
             thread={thread}
             view={view}
             selection={
@@ -1336,6 +2200,9 @@ export default function ProjectGroups() {
         title={local("新建群聊", "New group chat")}
         open={creating}
         onCancel={cancelCreate}
+        width={882}
+        className={styles.createModal}
+        rootClassName={styles.createModalRoot}
         footer={null}
         closable={!submitting}
         maskClosable={!submitting}
@@ -1344,221 +2211,392 @@ export default function ProjectGroups() {
         {!groups.data && !groups.error ? (
           <Spin />
         ) : (
-          <Form layout="vertical" onFinish={() => void create()}>
-            <Segmented
-              className={styles.createMode}
-              block
-              aria-label={local("建群方式", "Group creation mode")}
-              disabled={submitting}
-              value={mode}
-              options={[
-                { value: "custom", label: local("自定义群聊", "Custom group") },
-                {
-                  value: "preset",
-                  label: local("预设智能体团队", "Preset agent team"),
-                },
-              ]}
-              onChange={(value) => {
-                setMode(value === "preset" ? "preset" : "custom");
-                setError(undefined);
-              }}
-            />
-            {mode === "preset" && (
-              <section
-                className={styles.presetPicker}
-                aria-label={local("选择团队", "Choose a team")}
+          <Form
+            className={styles.createForm}
+            layout="vertical"
+            onFinish={() => void create()}
+          >
+            <div className={styles.createControls}>
+              <Typography.Text type="secondary">
+                {local(
+                  "把好友和智能体放在同一个群里，从第一条消息开始协作。",
+                  "Bring friends and agents into one group to work together.",
+                )}
+              </Typography.Text>
+              <Segmented
+                className={styles.createMode}
+                aria-label={local("建群方式", "Group creation mode")}
+                disabled={submitting}
+                value={mode}
+                options={[
+                  {
+                    value: "custom",
+                    label: local("自定义群聊", "Custom group"),
+                    icon: <Users size={15} />,
+                  },
+                  {
+                    value: "preset",
+                    label: local("预设智能体团队", "Preset agent team"),
+                    icon: <Sparkles size={15} />,
+                  },
+                ]}
+                onChange={(value) => {
+                  setMode(value === "custom" ? "custom" : "preset");
+                  setError(undefined);
+                  setPickQuery("");
+                  setPickFilter("all");
+                }}
+              />
+              <Form.Item
+                label={local("群聊名称", "Group name")}
+                htmlFor="native-project-name"
+                required
               >
-                {!presets.data && !presets.error && <Spin size="small" />}
-                {Boolean(presets.error) && (
-                  <Alert
-                    showIcon
-                    type="error"
-                    message={local(
-                      "暂时无法打开系统预设。",
-                      "System presets are unavailable.",
-                    )}
-                    action={
-                      <Button
-                        size="small"
-                        onClick={() => setPresetVersion((value) => value + 1)}
-                      >
-                        {local("重试", "Retry")}
-                      </Button>
-                    }
-                  />
-                )}
-                {presets.data?.length === 0 && !presets.error && (
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description={local("暂无系统预设。", "No system presets.")}
-                  />
-                )}
-                {preset && !presets.error && (
+                <Input
+                  autoFocus
+                  id="native-project-name"
+                  value={groupName}
+                  disabled={submitting || Boolean(groups.error)}
+                  onChange={(event) =>
+                    setNames((prev) => ({
+                      ...prev,
+                      [mode]: event.target.value,
+                    }))
+                  }
+                  maxLength={120}
+                  placeholder={local("可自行修改", "You can change this name")}
+                />
+              </Form.Item>
+            </div>
+            <div className={styles.createBody}>
+              <section
+                className={styles.createChoices}
+                aria-label={
+                  mode === "preset"
+                    ? local("选择团队模板", "Select a team template")
+                    : local("选择好友和智能体", "Select friends and agents")
+                }
+              >
+                {mode === "preset" ? (
                   <>
-                    {presets.data && presets.data.length > 1 && (
-                      <Select
-                        aria-label={local("团队模板", "Team template")}
-                        value={preset.id}
+                    <h3>{local("选择团队模板", "Choose a team template")}</h3>
+                    <p>
+                      {local(
+                        "可调整选中的角色，再补充好友和智能体。",
+                        "Adjust the roles, then add friends or more agents.",
+                      )}
+                    </p>
+                    {!presets.error && !presets.data && <Spin size="small" />}
+                    {Boolean(presets.error) &&
+                      errorAlert(
+                        presets.error,
+                        local,
+                        () => setPresetVersion((value) => value + 1),
+                        local(
+                          "暂时无法打开系统预设。",
+                          "System presets are unavailable.",
+                        ),
+                      )}
+                    {presets.data?.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={styles.presetCard}
+                        aria-pressed={preset?.id === item.id}
                         disabled={submitting}
-                        options={presets.data.map((item) => ({
-                          value: item.id,
-                          label: item.label[locale],
-                        }))}
-                        onChange={(id) => {
-                          setPresetId(id);
-                          setPresetRoles(undefined);
+                        onClick={() => {
+                          if (item.id !== preset?.id) {
+                            setPresetId(item.id);
+                            setPresetRoles(undefined);
+                            setError(undefined);
+                          }
                         }}
+                      >
+                        <span className={styles.groupAvatar} aria-hidden>
+                          <Sparkles size={17} />
+                        </span>
+                        <span>
+                          <strong>{item.label[locale]}</strong>
+                          <small>{item.description[locale]}</small>
+                        </span>
+                        <small>
+                          {local(
+                            item.roles.length + " 个角色",
+                            item.roles.length + " roles",
+                          )}
+                        </small>
+                      </button>
+                    ))}
+                    {presets.data?.length === 0 && (
+                      <Empty
+                        description={local(
+                          "暂无系统预设。",
+                          "No system presets.",
+                        )}
                       />
                     )}
-                    <Card size="small" title={preset.label[locale]}>
-                      <Typography.Paragraph type="secondary">
-                        {preset.description[locale]}
-                      </Typography.Paragraph>
-                      <div className={styles.presetRoles}>
-                        {preset.roles.map((role) => (
-                          <div key={role.id} className={styles.presetRole}>
-                            <Checkbox
-                              checked={roleIds.includes(role.id)}
-                              disabled={submitting}
-                              onChange={(event) => {
-                                const next = event.target.checked
-                                  ? [...roleIds, role.id]
-                                  : roleIds.filter((id) => id !== role.id);
-                                setPresetRoles(next);
-                              }}
-                            >
-                              {role.label[locale]}
-                            </Checkbox>
-                            <Typography.Text type="secondary">
-                              {role.description[locale]}
-                            </Typography.Text>
-                          </div>
-                        ))}
-                      </div>
-                      <Typography.Text type="secondary">
-                        {local(
-                          "至少保留一个预设角色。创建时只加入名单，不启动任务或接入外部数据。",
-                          "Keep at least one preset role. Creating the group adds members only; it runs no tasks and connects no external data.",
-                        )}
-                      </Typography.Text>
-                    </Card>
+                    <details className={styles.supplement}>
+                      <summary>
+                        {local("补充好友或智能体", "Add friends or agents")}
+                      </summary>
+                      {peoplePicker}
+                    </details>
+                  </>
+                ) : (
+                  <>
+                    <h3>
+                      {local("选择好友和智能体", "Select friends and agents")}
+                    </h3>
+                    <p>
+                      {local(
+                        "可以多选，也可以先建群再添加。",
+                        "Select several, or add members later.",
+                      )}
+                    </p>
+                    {peoplePicker}
                   </>
                 )}
               </section>
-            )}
-            <Form.Item
-              label={local("群聊名称", "Group name")}
-              htmlFor="native-project-name"
-              required
-            >
-              <Input
-                autoFocus
-                id="native-project-name"
-                value={groupName}
-                disabled={submitting || Boolean(groups.error)}
-                onChange={(event) => setName(event.target.value)}
-                maxLength={120}
-              />
-            </Form.Item>
-            <Form.Item
-              label={
-                mode === "preset"
-                  ? local(
-                      "另外添加目录智能体（可选）",
-                      "Add more catalog agents (optional)",
-                    )
-                  : local("群聊智能体（可选）", "Group agents (optional)")
-              }
-            >
-              <Select
-                mode="multiple"
-                showSearch
-                optionFilterProp="label"
-                maxCount={maxRosterBatch}
-                aria-label={local(
-                  "为新群选择智能体",
-                  "Select agents for the new group",
-                )}
-                placeholder={local(
-                  "搜索并选择多个智能体",
-                  "Search and select agents",
-                )}
-                loading={!catalog.data && !catalog.error}
-                disabled={submitting || !catalog.data}
-                value={initialExperts}
-                onChange={setInitialExperts}
-                options={catalog.data?.map((item) => ({
-                  value: item.id,
-                  label: expertName(item, locale),
-                }))}
-              />
-              {Boolean(catalog.error) && (
-                <Typography.Text type="secondary">
+              <section
+                className={styles.selectedRoster}
+                aria-label={local("已选阵容", "Selected roster")}
+              >
+                <h3>
+                  {local("已选阵容", "Selected roster")}{" "}
+                  <Tag>{newAgentCount + invitedFriends.length}</Tag>
+                </h3>
+                <p>
                   {local(
-                    "暂时无法读取智能体目录。可以先建群，稍后再添加。",
-                    "The agent catalog is unavailable. You can add agents after creating the group.",
+                    "你会作为群管理员加入。",
+                    "You join as the group owner.",
                   )}
-                </Typography.Text>
-              )}
-            </Form.Item>
-            <Form.Item
-              label={local("邀请好友（可选）", "Invite friends (optional)")}
-            >
-              <Select
-                mode="multiple"
-                showSearch
-                optionFilterProp="label"
-                maxCount={maxFriendBatch}
-                aria-label={local(
-                  "为新群选择好友",
-                  "Select friends for the new group",
-                )}
-                placeholder={local(
-                  "只可选择已接受好友申请的人",
-                  "Choose accepted friends",
-                )}
-                loading={!friends.data && !friends.error}
-                disabled={submitting || !friends.data}
-                value={invitedFriends}
-                onChange={setInvitedFriends}
-                options={friendOptions(friends.data ?? [])}
-              />
-              <Typography.Text type="secondary">
-                {friends.error
-                  ? local(
-                      "暂时读不到好友名单。可先建群，再发邀请。",
-                      "Friends are unavailable. You can create the group and invite them later.",
-                    )
-                  : local(
-                      "只发送邀请，对方接受后才加入。",
-                      "We only send invitations. They join after accepting.",
+                </p>
+                {mode === "preset" && preset && (
+                  <div className={styles.presetRoles}>
+                    <h4>{local("团队角色", "Template roles")}</h4>
+                    {preset.roles.map((role) => (
+                      <div className={styles.presetRole} key={role.id}>
+                        <Checkbox
+                          checked={roleIds.includes(role.id)}
+                          disabled={submitting}
+                          onChange={(event) =>
+                            setPresetRoles(
+                              toggle(roleIds, role.id, event.target.checked),
+                            )
+                          }
+                        >
+                          {role.label[locale]}
+                        </Checkbox>
+                        <small>{role.description[locale]}</small>
+                      </div>
+                    ))}
+                    {roleIds.length === 0 && (
+                      <Typography.Text type="warning">
+                        {local(
+                          "至少保留一个预设角色。",
+                          "Keep at least one template role.",
+                        )}
+                      </Typography.Text>
                     )}
-              </Typography.Text>
-            </Form.Item>
+                  </div>
+                )}
+                {newAgentCount > 0 && (
+                  <h4>
+                    {local(
+                      "立即加入 · " + newAgentCount + " 个智能体",
+                      "Join immediately · " + newAgentCount + " agents",
+                    )}
+                  </h4>
+                )}
+                <ul>
+                  {initialExperts.map((id) =>
+                    rosterItem(
+                      id,
+                      labelFor(agentChoices, id),
+                      () =>
+                        setInitialExperts((prev) =>
+                          prev.filter((item) => item !== id),
+                        ),
+                      "agent",
+                    ),
+                  )}
+                  {localAgents.map((item) =>
+                    rosterItem(
+                      item.id,
+                      item.name,
+                      () =>
+                        setLocalAgents((prev) =>
+                          prev.filter((agent) => agent.id !== item.id),
+                        ),
+                      "agent",
+                      local("群内自定义", "Custom group agent"),
+                    ),
+                  )}
+                </ul>
+                {invitedFriends.length > 0 && (
+                  <>
+                    <h4>
+                      {local(
+                        "等待接受 · " + invitedFriends.length + " 位好友",
+                        "Awaiting acceptance · " +
+                          invitedFriends.length +
+                          " friends",
+                      )}
+                    </h4>
+                    <ul>
+                      {invitedFriends.map((id) =>
+                        rosterItem(
+                          id,
+                          labelFor(accepted, id),
+                          () =>
+                            setInvitedFriends((prev) =>
+                              prev.filter((item) => item !== id),
+                            ),
+                          "friend",
+                        ),
+                      )}
+                    </ul>
+                  </>
+                )}
+                {newAgentCount === 0 && invitedFriends.length === 0 && (
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={local(
+                      "还没选择成员。",
+                      "No participants selected.",
+                    )}
+                  />
+                )}
+                <p className={styles.rosterNotice}>
+                  {invitedFriends.length
+                    ? local(
+                        "好友接受邀请后才会加入，才可看到群聊内容。",
+                        "Friends join and see group content only after accepting.",
+                      )
+                    : local(
+                        "智能体加入后不会自动执行任务。",
+                        "Adding agents does not start tasks.",
+                      )}
+                </p>
+              </section>
+            </div>
             {Boolean(error || groups.error) && (
               <Alert
                 type="error"
                 showIcon
                 message={errorMessage(error || groups.error, local)}
-                style={{ marginBottom: 16 }}
               />
             )}
-            <Space>
+            <div className={styles.createFooter}>
+              <small>
+                {local(
+                  newAgentCount +
+                    " 个智能体立即加入 · " +
+                    invitedFriends.length +
+                    " 位好友待邀请",
+                  newAgentCount +
+                    " agents join · " +
+                    invitedFriends.length +
+                    " friends to invite",
+                )}
+              </small>
               <Button onClick={cancelCreate} disabled={submitting}>
                 {local("取消", "Cancel")}
               </Button>
               <Button
                 type="primary"
                 htmlType="submit"
+                icon={<Plus size={16} />}
                 disabled={!groupName.trim() || !groups.data || !validPreset}
                 loading={submitting}
               >
                 {local("创建群聊", "Create group chat")}
               </Button>
-            </Space>
+            </div>
           </Form>
         )}
       </Modal>
+      {creating && agentDraftOpen && (
+        <Modal
+          title={local("创建智能体", "Create an agent")}
+          open
+          onCancel={() => setAgentDraftOpen(false)}
+          footer={null}
+        >
+          <Form
+            layout="vertical"
+            onFinish={() => {
+              if (
+                !agentDraftName.trim() ||
+                !agentDraftText.trim() ||
+                nameConflict ||
+                localAgents.length >= 8
+              )
+                return;
+              setLocalAgents((prev) => [
+                ...prev,
+                {
+                  id: makeRequestId(),
+                  name: agentDraftName.trim(),
+                  instructions: agentDraftText.trim(),
+                },
+              ]);
+              setAgentDraftOpen(false);
+            }}
+          >
+            <p>
+              {local(
+                "创建群聊时一并加入，只在这个群内可用。",
+                "The agent is added when this group is created and is available only here.",
+              )}
+            </p>
+            <Form.Item
+              label={local("智能体名称", "Agent name")}
+              htmlFor="draft-group-agent-name"
+              required
+            >
+              <Input
+                id="draft-group-agent-name"
+                autoFocus
+                maxLength={60}
+                value={agentDraftName}
+                onChange={(event) => setAgentDraftName(event.target.value)}
+              />
+            </Form.Item>
+            <Form.Item
+              label={local("工作说明", "Instructions")}
+              htmlFor="draft-group-agent-text"
+              required
+            >
+              <Input.TextArea
+                id="draft-group-agent-text"
+                maxLength={4000}
+                rows={3}
+                value={agentDraftText}
+                onChange={(event) => setAgentDraftText(event.target.value)}
+              />
+            </Form.Item>
+            {nameConflict && (
+              <Alert
+                type="warning"
+                message={local(
+                  "阵容里已经有同名智能体。",
+                  "The roster already has an agent with that name.",
+                )}
+              />
+            )}
+            <Button
+              type="primary"
+              htmlType="submit"
+              disabled={
+                nameConflict || !agentDraftName.trim() || !agentDraftText.trim()
+              }
+            >
+              {local("创建并选中", "Add to roster")}
+            </Button>
+          </Form>
+        </Modal>
+      )}
     </main>
   );
 }

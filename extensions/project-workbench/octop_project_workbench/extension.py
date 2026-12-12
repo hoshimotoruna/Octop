@@ -40,12 +40,28 @@ MAX_ROSTER_BATCH = 32
 MAX_FRIEND_BATCH = 16
 
 
+class ProjectAgentInput(BaseModel):
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$"
+        ),
+    ]
+    instructions: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=4000, pattern=r"^[^\x00]+$"
+        ),
+    ]
+
+
 class ProjectInput(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     expert_ids: list[ExpertId] = Field(default_factory=list, max_length=MAX_ROSTER_BATCH)
     preset_id: ExpertId | None = None
     preset_role_ids: list[ExpertId] | None = Field(default=None, max_length=MAX_ROSTER_BATCH)
     preset_locale: PresetLocale = "zh"
+    agents: list[ProjectAgentInput] = Field(default_factory=list, max_length=8)
     friend_ids: list[Key] = Field(default_factory=list, max_length=MAX_FRIEND_BATCH)
 
 
@@ -69,21 +85,6 @@ class ExpertBatchInput(BaseModel):
     expert_ids: list[ExpertId] = Field(min_length=1, max_length=MAX_ROSTER_BATCH)
 
 
-class ProjectAgentInput(BaseModel):
-    name: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True, min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$"
-        ),
-    ]
-    instructions: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True, min_length=1, max_length=4000, pattern=r"^[^\x00]+$"
-        ),
-    ]
-
-
 class ReviewInput(BaseModel):
     accept: bool
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=600)] = ""
@@ -95,6 +96,7 @@ class MessageInput(BaseModel):
     request_id: Key | None = None
     version_ids: list[Key] = Field(default_factory=list, max_length=MAX_ATTACHMENTS)
     delivery: DeliveryInput | None = None
+    dispatch: bool | None = None
 
 
 class RunInput(BaseModel):
@@ -236,6 +238,7 @@ class WorkbenchExtension:
                 request_id=body.request_id,
                 version_ids=tuple(body.version_ids),
                 delivery=body.delivery.model_dump() if body.delivery else None,
+                dispatch=body.dispatch,
             )
 
         def checked_experts(expert_ids: list[str]) -> tuple[str, ...]:
@@ -281,8 +284,9 @@ class WorkbenchExtension:
             return team_presets()
 
         @router.get("/projects")
-        def list_projects(user: User):
-            return store.list_for(str(user.id))
+        def list_projects(user: User, chat_summary: bool = False):
+            actor = str(user.id)
+            return store.chat_summaries(actor) if chat_summary else store.list_for(actor)
 
         @router.post("/projects", status_code=201)
         def create_project(body: ProjectInput, user: User):
@@ -293,11 +297,14 @@ class WorkbenchExtension:
                 raise HTTPException(
                     status_code=404 if code == "preset_not_found" else 422, detail=code
                 ) from None
+            agents = roles + tuple((item.name, item.instructions) for item in body.agents)
+            if len({name for name, _ in agents}) != len(agents):
+                raise ProjectAgentNameConflict
             return store.create(
                 str(user.id),
                 body.name,
                 checked_experts(body.expert_ids),
-                initial_agents=roles,
+                initial_agents=agents,
                 initial_friends=checked_friends(str(user.id), body.friend_ids),
             )
 
@@ -360,6 +367,25 @@ class WorkbenchExtension:
                 project_id, str(user.id), body.name, body.instructions
             )
 
+        def message_view(row: dict, actor: str) -> dict:
+            return {
+                **row,
+                "author": username(row["author_id"]),
+                "mine": row["author_id"] == actor,
+            }
+
+        @router.get("/projects/{project_id}/feed")
+        def project_feed(
+            project_id: str,
+            user: User,
+            before: Key | None = None,
+            limit: Annotated[int, Query(ge=1, le=60)] = 30,
+            q: Annotated[str, Query(max_length=120)] = "",
+        ):
+            actor = str(user.id)
+            result = store.feed(project_id, actor, before, limit, q.strip())
+            return {**result, "items": [message_view(row, actor) for row in result["items"]]}
+
         @router.get("/projects/{project_id}/threads")
         def list_threads(project_id: str, user: User):
             return [
@@ -373,9 +399,9 @@ class WorkbenchExtension:
 
         @router.get("/projects/{project_id}/threads/{thread_id}")
         def discussion(project_id: str, thread_id: str, user: User):
+            actor = str(user.id)
             return [
-                {**row, "author": username(row["author_id"])}
-                for row in store.discussion(project_id, str(user.id), thread_id)
+                message_view(row, actor) for row in store.discussion(project_id, actor, thread_id)
             ]
 
         @router.post("/projects/{project_id}/threads/{thread_id}", status_code=201)

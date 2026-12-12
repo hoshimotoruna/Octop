@@ -134,7 +134,8 @@ def test_native_advanced_workflow(tmp_path, request, postgres):
                 201,
             )
             page = page_for(client, owner, front)
-            page.get_by_role("tab", name="助理分工", exact=True).click()
+            page.get_by_role("button", name="更多群聊操作").click()
+            page.get_by_role("menuitem", name="助理分工", exact=True).click()
             page.get_by_role("button", name="新建分工草稿", exact=True).click()
             page.get_by_role("textbox", name="分工目标", exact=True).fill("专门生成草稿")
             page.get_by_role("button", name="生成分工草稿", exact=True).click()
@@ -178,7 +179,8 @@ def test_native_advanced_workflow(tmp_path, request, postgres):
                     ),
                     201,
                 )
-            page.get_by_role("tab", name="分阶段目标", exact=True).click()
+            page.get_by_role("button", name="更多群聊操作").click()
+            page.get_by_role("menuitem", name="分阶段目标", exact=True).click()
             page.get_by_role("button", name="新建目标", exact=True).click()
             page.get_by_role("textbox", name="目标名称", exact=True).fill("双阶段浏览器验收")
 
@@ -258,10 +260,19 @@ def test_native_advanced_workflow(tmp_path, request, postgres):
             page.goto(artifact_front)
             page.get_by_role("button", name="用于后续派单", exact=True).click()
             expect(page.get_by_text(re.compile("已带入成果："))).to_be_visible()
-            expect(page.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+            thread_drawer = page.get_by_role("dialog", name="讨论串")
+            expect(
+                thread_drawer.get_by_role("button", name="发送回复", exact=True)
+            ).to_be_disabled()
             assert len(detail(client, owner, path + "/tasks")["items"]) == previous_count
-            page.get_by_role("textbox", name="消息", exact=True).fill(f"@{EXPERT} 按已验收成果续派")
-            page.get_by_role("button", name="发送", exact=True).click()
+            thread_drawer.get_by_role("textbox", name="回复消息", exact=True).fill(f"@{EXPERT}")
+            page.get_by_role("menuitem").filter(
+                has_text=re.compile("运维|Ops|Operations", re.I)
+            ).click()
+            thread_drawer.get_by_role("textbox", name="回复消息", exact=True).fill(
+                "按已验收成果续派"
+            )
+            thread_drawer.get_by_role("button", name="创建任务", exact=True).click()
             thread_id = first["thread_id"]
             discussion = path + "/threads/" + thread_id
             followup = wait_for(
@@ -275,7 +286,8 @@ def test_native_advanced_workflow(tmp_path, request, postgres):
             assert calls[-1]["attachments"][0]["source"] == "accepted_project_artifact"
             assert calls[-1]["attachments"][0]["text"].strip() == "已分析：CURRENT-ONLY"
             assert "OTHER-ONLY" not in str(calls[-1])
-            page.get_by_role("button", name="查看任务", exact=True).last.click()
+            sent_message = thread_drawer.locator("article").filter(has_text="按已验收成果续派")
+            sent_message.get_by_role("button", name="查看任务", exact=True).click()
             page.get_by_role("button", name="查看智能体会话", exact=True).click()
             expect(page.get_by_role("region", name="会话详情", exact=True)).to_be_visible()
             expect(page.get_by_text("按已验收成果续派", exact=True)).to_be_visible()
@@ -284,10 +296,13 @@ def test_native_advanced_workflow(tmp_path, request, postgres):
             expect_status(client.get(foreign + "/sessions/" + session, headers=guest), 404)
             expect(page.get_by_role("link", name="查看原讨论", exact=True)).to_be_visible()
             page.get_by_role("button", name="在原讨论继续派单", exact=True).click()
-            expect(page.get_by_role("textbox", name="消息", exact=True)).to_have_value(
-                f"@{EXPERT} "
+            expect(thread_drawer.get_by_role("textbox", name="回复消息", exact=True)).to_have_value(
+                ""
             )
-            expect(page.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+            expect(thread_drawer.get_by_role("button", name="取消派单模式")).to_be_visible()
+            expect(
+                thread_drawer.get_by_role("button", name="创建任务", exact=True)
+            ).to_be_disabled()
             assert detail(client, owner, discussion)[-1]["task_id"] == followup["task_id"]
             assert len(detail(client, owner, path + "/tasks")["items"]) == previous_count + 1
             assert client.get("/workspace").status_code == 200

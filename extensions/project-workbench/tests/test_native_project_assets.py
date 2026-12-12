@@ -175,18 +175,24 @@ def test_native_file_versions_task_history_and_artifact_review(tmp_path, request
                 v1.click()
             assert version_download.value.path().read_bytes() == old
 
-            owner.get_by_role("tab", name="讨论", exact=True).click()
-            owner.get_by_role("textbox", name="消息", exact=True).fill(f"@{EXPERT} {instruction}")
+            owner.get_by_role("tab", name="聊天", exact=True).click()
+            owner.get_by_role("textbox", name="消息", exact=True).fill(f"@{EXPERT}")
+            owner.get_by_role("menuitem").filter(
+                has_text=re.compile("运维|Ops|Operations", re.I)
+            ).click()
+            owner.get_by_role("textbox", name="消息", exact=True).fill(instruction)
+            owner.get_by_role("button", name="任务资料与交付格式").click()
             sources = owner.get_by_role("combobox", name="派单资料版本", exact=True)
             sources.click()
             owner.locator(".octop-select-item-option-content").get_by_text(
                 "brief.txt · v1", exact=True
             ).click()
             owner.get_by_role("textbox", name="消息", exact=True).click()
-            owner.get_by_role("button", name="发送", exact=True).click()
+            owner.get_by_role("button", name="创建任务", exact=True).click()
             expect(owner.get_by_role("log")).to_contain_text(
                 "专家已回写：" + instruction, timeout=20000
             )
+            owner.get_by_role("button", name="回复", exact=True).last.click()
             expect(owner).to_have_url(re.compile(r"/projects\?project=.+&thread=.+"))
             thread_url = owner.url
             assert len(calls) == 1
@@ -195,7 +201,9 @@ def test_native_file_versions_task_history_and_artifact_review(tmp_path, request
             assert "OUTSIDE-MARKER" not in str(calls[0])
             assert not calls[0]["tools"]
 
-            owner.get_by_role("button", name="查看任务", exact=True).click()
+            owner.get_by_role("dialog", name="讨论串").get_by_role(
+                "button", name="查看任务", exact=True
+            ).click()
             expect(owner.get_by_role("heading", name="项目任务", exact=True)).to_be_visible()
             expect(owner.get_by_text("执行记录", exact=True)).to_be_visible()
             assert owner.get_by_role("link", name="查看原讨论", exact=True).get_attribute(
@@ -239,5 +247,7 @@ def test_native_file_versions_task_history_and_artifact_review(tmp_path, request
             owner.goto(artifact_url)
             expect(owner.get_by_text("验收备注：" + reviewed_note, exact=True)).to_be_visible()
             owner.goto(thread_url)
-            expect(owner.get_by_role("log")).to_contain_text("专家已回写：" + instruction)
+            expect(owner.get_by_role("dialog", name="讨论串").get_by_role("log")).to_contain_text(
+                "专家已回写：" + instruction
+            )
             assert client.get("/workspace").status_code == 200
