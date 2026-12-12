@@ -1,0 +1,85 @@
+.panel,
+.section,
+.versions,
+.checks {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.panel {
+  gap: 16px;
+}
+
+.toolbar,
+.heading,
+.version {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.toolbar {
+  justify-content: flex-end;
+}
+
+.section h4 {
+  margin: 0;
+}
+
+.assetCard :global(.ant-card-body) {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.break,
+.note {
+  overflow-wrap: anywhere;
+}
+
+.note {
+  margin: 0 !important;
+  white-space: pre-wrap;
+}
+
+.version {
+  border-top: 1px solid var(--fn-card-border-subtle);
+  padding-top: 6px;
+}
+
+.versions,
+.checks {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.fileInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.heading :global(.ant-btn) {
+  max-width: 100%;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.selected {
+  outline: 2px solid var(--fn-color-brand);
+  outline-offset: 2px;
+  border-radius: var(--fn-radius-sm);
+  scroll-margin: 10px;
+}
+
+.modalError {
+  margin-top: 12px;
+}

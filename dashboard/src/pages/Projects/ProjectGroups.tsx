@@ -9,6 +9,7 @@ import {
   Select,
   Space,
   Spin,
+  Tabs,
   Tag,
   Typography,
 } from "antd";
@@ -20,6 +21,8 @@ import { request } from "../../api/request";
 import { ApiResponseError } from "../../api/responseError";
 import { publicUrl } from "../../utils/publicUrl";
 import styles from "./ProjectGroups.module.css";
+import ProjectAssets from "./ProjectAssets";
+import ProjectTasks from "./ProjectTasks";
 
 const base = "/project-workbench/projects";
 type Localize = (zh: string, en: string) => string;
@@ -29,12 +32,19 @@ type Group = Project & {
   expert_ids: string[];
 };
 type Expert = { id: string; label: { zh?: string; en?: string } };
+type ProjectView = "discussion" | "tasks" | "assets";
+type FileEntry = {
+  name: string;
+  versions: { id: string; version: number; is_text: boolean }[];
+};
+type ArtifactEntry = { name: string; version_id: string; review_state: string };
 type Message = {
   id: string;
   author: string;
   body: string;
   created_at: number;
   expert_id?: string | null;
+  task_id?: string | null;
   status?: string | null;
   result?: string | null;
 };
@@ -206,6 +216,7 @@ function Conversation({
   locale,
   local,
   onSent,
+  openTask,
 }: {
   project: string;
   thread: string | null;
@@ -214,11 +225,15 @@ function Conversation({
   locale: "zh" | "en";
   local: Localize;
   onSent: (id: string) => void;
+  openTask: (id: string) => void;
 }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>();
   const [version, setVersion] = useState(0);
+  const [versionIds, setVersionIds] = useState<string[]>([]);
+  const [format, setFormat] = useState<"md" | "csv">("md");
+  const [headers, setHeaders] = useState("");
   const read = useRead<Message[]>(
     thread ? chatPath(project, thread) : null,
     version,
@@ -226,7 +241,41 @@ function Conversation({
   );
   const action = useAction();
   const pending = useRef(false);
-  const attempt = useRef<{ text: string; id: string } | null>(null);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const mention = /^\s*@([A-Za-z0-9._-]+)\s/.exec(text);
+  const dispatch = mention !== null && enabled.includes(mention[1]);
+  const files = useRead<FileEntry[]>(
+    dispatch ? projectPath(project) + "/files" : null,
+  );
+  const artifacts = useRead<ArtifactEntry[]>(
+    dispatch ? projectPath(project) + "/artifacts" : null,
+  );
+  const sourceOptions = [
+    ...(files.data ?? []).flatMap((file) =>
+      file.versions
+        .filter((entry) => entry.is_text)
+        .map((entry) => ({
+          value: entry.id,
+          label: `${file.name} · v${entry.version}`,
+        })),
+    ),
+    ...(artifacts.data ?? [])
+      .filter((artifact) => artifact.review_state === "accepted")
+      .map((artifact) => ({
+        value: artifact.version_id,
+        label: artifact.name,
+      })),
+  ];
+  const csvHeaders = headers
+    .split(/[,，\n]/)
+    .map((header) => header.trim())
+    .filter(Boolean);
+  const invalidHeaders =
+    dispatch &&
+    format === "csv" &&
+    (csvHeaders.length > 24 ||
+      csvHeaders.some((header) => header.length > 80) ||
+      new Set(csvHeaders).size !== csvHeaders.length);
   const labels = Object.fromEntries(
     experts.map((expert) => [expert.id, expertName(expert, locale)]),
   );
@@ -241,10 +290,26 @@ function Conversation({
     event.preventDefault();
     const signal = action.current?.signal;
     const body = text.trim();
-    if (!signal || signal.aborted || !body || pending.current || read.error)
+    if (
+      !signal ||
+      signal.aborted ||
+      !body ||
+      pending.current ||
+      read.error ||
+      invalidHeaders
+    )
       return;
-    if (attempt.current?.text !== body)
-      attempt.current = { text: body, id: makeRequestId() };
+    const dispatchOptions = dispatch
+      ? {
+          ...(versionIds.length ? { version_ids: versionIds } : {}),
+          ...(format === "csv"
+            ? { delivery: { format, headers: csvHeaders } }
+            : {}),
+        }
+      : {};
+    const key = JSON.stringify([body, dispatchOptions]);
+    if (attempt.current?.key !== key)
+      attempt.current = { key, id: makeRequestId() };
     pending.current = true;
     setSending(true);
     setError(undefined);
@@ -255,12 +320,16 @@ function Conversation({
         {
           body,
           request_id: attempt.current.id,
+          ...dispatchOptions,
         },
         signal,
       );
       if (signal.aborted) return;
       attempt.current = null;
       setText("");
+      setVersionIds([]);
+      setFormat("md");
+      setHeaders("");
       setVersion((value) => value + 1);
       onSent(sent.thread_id);
     } catch (failure) {
@@ -325,6 +394,17 @@ function Conversation({
                       {labels[message.expert_id] ?? message.expert_id}
                     </Typography.Text>
                     {taskStatus(message.status, local)}
+                    {message.task_id && (
+                      <Button
+                        type="link"
+                        size="small"
+                        onClick={() => {
+                          if (message.task_id) openTask(message.task_id);
+                        }}
+                      >
+                        {local("查看任务", "View task")}
+                      </Button>
+                    )}
                   </Space>
                   {message.result && (
                     <div className={styles.messageText}>{message.result}</div>
@@ -332,8 +412,8 @@ function Conversation({
                   {message.status === "failed" && (
                     <Typography.Text type="secondary">
                       {local(
-                        "派单未成功。可到旧版工作台查看任务详情。",
-                        "Dispatch failed. Open the legacy workbench for task details.",
+                        "派单未成功，可打开任务查看执行记录。",
+                        "Dispatch failed. Open the task to view its runs.",
                       )}
                     </Typography.Text>
                   )}
@@ -360,6 +440,69 @@ function Conversation({
               "Write a message or @ an expert",
             )}
           />
+          {dispatch && (
+            <div className={styles.dispatchOptions}>
+              <Select
+                mode="multiple"
+                maxCount={3}
+                showSearch
+                optionFilterProp="label"
+                aria-label={local("派单资料版本", "Task source versions")}
+                placeholder={local(
+                  "可选：选择资料版本或已验收成果",
+                  "Optional: select file versions or accepted artifacts",
+                )}
+                options={sourceOptions}
+                value={versionIds}
+                onChange={setVersionIds}
+                loading={
+                  (!files.data && !files.error) ||
+                  (!artifacts.data && !artifacts.error)
+                }
+                disabled={sending}
+              />
+              <Select<"md" | "csv">
+                aria-label={local("交付格式", "Delivery format")}
+                value={format}
+                onChange={setFormat}
+                disabled={sending}
+                options={[
+                  { value: "md", label: "Markdown" },
+                  { value: "csv", label: "CSV" },
+                ]}
+              />
+              {format === "csv" && (
+                <Input
+                  aria-label={local("CSV 必需表头", "Required CSV columns")}
+                  placeholder={local(
+                    "可选：以逗号分隔 CSV 表头",
+                    "Optional: comma-separated CSV columns",
+                  )}
+                  value={headers}
+                  onChange={(event) => setHeaders(event.target.value)}
+                  disabled={sending}
+                  maxLength={2000}
+                  status={invalidHeaders ? "error" : undefined}
+                />
+              )}
+              {invalidHeaders && (
+                <Typography.Text type="danger">
+                  {local(
+                    "表头不能重复，最多 24 列，每列最多 80 字。",
+                    "Headers must be unique: at most 24 columns of 80 characters each.",
+                  )}
+                </Typography.Text>
+              )}
+              {(files.error !== undefined || artifacts.error !== undefined) && (
+                <Typography.Text type="secondary">
+                  {local(
+                    "有些资料暂不可加载。可先发送无附件的任务。",
+                    "Some sources could not be loaded. You can still send a task without attachments.",
+                  )}
+                </Typography.Text>
+              )}
+            </div>
+          )}
           <div className={styles.composerActions}>
             {enabled.length > 0 && (
               <Select<string | null>
@@ -381,7 +524,7 @@ function Conversation({
               aria-label={local("发送", "Send")}
               htmlType="submit"
               type="primary"
-              disabled={!text.trim()}
+              disabled={!text.trim() || invalidHeaders}
               loading={sending}
             >
               {local("发送", "Send")}
@@ -529,12 +672,20 @@ function GroupSettings({
 function ActiveGroup({
   project,
   thread,
+  view,
+  task,
+  artifact,
+  navigateView,
   selectThread,
   local,
   locale,
 }: {
   project: string;
   thread: string | null;
+  view: ProjectView;
+  task: string | null;
+  artifact: string | null;
+  navigateView: (view: ProjectView, id?: string) => void;
   selectThread: (id: string | null) => void;
   local: Localize;
   locale: "zh" | "en";
@@ -573,61 +724,103 @@ function ActiveGroup({
           </a>
         </Space>
       </div>
-      <GroupSettings
-        group={groupData}
-        experts={catalog}
-        local={local}
-        locale={locale}
-        reload={() => setGroupVersion((value) => value + 1)}
+      <Tabs
+        activeKey={view}
+        destroyOnHidden
+        onChange={(key) => navigateView(key as ProjectView)}
+        items={[
+          {
+            key: "discussion",
+            label: local("讨论", "Discussion"),
+            children:
+              view === "discussion" ? (
+                <>
+                  <GroupSettings
+                    group={groupData}
+                    experts={catalog}
+                    local={local}
+                    locale={locale}
+                    reload={() => setGroupVersion((value) => value + 1)}
+                  />
+                  <div className={styles.discussionGrid}>
+                    <nav
+                      className={styles.threads}
+                      aria-label={local("讨论列表", "Discussions")}
+                    >
+                      <Button
+                        icon={<MessageSquarePlus size={16} />}
+                        block
+                        onClick={() => selectThread(null)}
+                      >
+                        {local("新建讨论", "New discussion")}
+                      </Button>
+                      {!threads.data && !threads.error && <Spin size="small" />}
+                      {Boolean(threads.error) &&
+                        errorAlert(threads.error, local, () =>
+                          setThreadVersion((value) => value + 1),
+                        )}
+                      {threads.data?.length === 0 && (
+                        <Typography.Text type="secondary">
+                          {local("还没有讨论", "No discussions yet")}
+                        </Typography.Text>
+                      )}
+                      {threads.data?.map((item) => (
+                        <Button
+                          className={styles.thread}
+                          key={item.id}
+                          aria-current={item.id === thread ? "page" : undefined}
+                          type={item.id === thread ? "primary" : "text"}
+                          onClick={() => selectThread(item.id)}
+                        >
+                          {item.body.split("\n", 1)[0]}
+                        </Button>
+                      ))}
+                    </nav>
+                    <Conversation
+                      key={thread ?? "new"}
+                      project={project}
+                      thread={thread}
+                      enabled={groupData.expert_ids}
+                      experts={catalog}
+                      local={local}
+                      locale={locale}
+                      openTask={(id) => navigateView("tasks", id)}
+                      onSent={(id) => {
+                        setThreadVersion((value) => value + 1);
+                        if (id !== thread) selectThread(id);
+                      }}
+                    />
+                  </div>
+                </>
+              ) : null,
+          },
+          {
+            key: "tasks",
+            label: local("任务", "Tasks"),
+            children:
+              view === "tasks" ? (
+                <ProjectTasks
+                  projectId={project}
+                  selectedTaskId={task}
+                  onSelectTask={(id) => navigateView("tasks", id)}
+                  onOpenAssets={(id) => navigateView("assets", id)}
+                />
+              ) : null,
+          },
+          {
+            key: "assets",
+            label: local("资料与成果", "Files and artifacts"),
+            children:
+              view === "assets" ? (
+                <ProjectAssets
+                  projectId={project}
+                  role={groupData.role}
+                  selectedArtifactId={artifact}
+                />
+              ) : null,
+          },
+        ]}
       />
-      <div className={styles.discussionGrid}>
-        <nav
-          className={styles.threads}
-          aria-label={local("讨论列表", "Discussions")}
-        >
-          <Button
-            icon={<MessageSquarePlus size={16} />}
-            block
-            onClick={() => selectThread(null)}
-          >
-            {local("新建讨论", "New discussion")}
-          </Button>
-          {!threads.data && !threads.error && <Spin size="small" />}
-          {Boolean(threads.error) &&
-            errorAlert(threads.error, local, () =>
-              setThreadVersion((value) => value + 1),
-            )}
-          {threads.data?.length === 0 && (
-            <Typography.Text type="secondary">
-              {local("还没有讨论", "No discussions yet")}
-            </Typography.Text>
-          )}
-          {threads.data?.map((item) => (
-            <Button
-              className={styles.thread}
-              key={item.id}
-              aria-current={item.id === thread ? "page" : undefined}
-              type={item.id === thread ? "primary" : "text"}
-              onClick={() => selectThread(item.id)}
-            >
-              {item.body.split("\n", 1)[0]}
-            </Button>
-          ))}
-        </nav>
-        <Conversation
-          key={thread ?? "new"}
-          project={project}
-          thread={thread}
-          enabled={groupData.expert_ids}
-          experts={catalog}
-          local={local}
-          locale={locale}
-          onSent={(id) => {
-            setThreadVersion((value) => value + 1);
-            if (id !== thread) selectThread(id);
-          }}
-        />
-      </div>
     </div>
   );
 }
@@ -639,6 +832,11 @@ export default function ProjectGroups() {
   const [search, setSearch] = useSearchParams();
   const explicit = search.get("project");
   const thread = explicit ? search.get("thread") : null;
+  const selectedView = search.get("view");
+  const view: ProjectView =
+    selectedView === "tasks" || selectedView === "assets"
+      ? selectedView
+      : "discussion";
   const creating = search.get("new") === "1";
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -749,6 +947,17 @@ export default function ProjectGroups() {
             key={project}
             project={project}
             thread={thread}
+            view={view}
+            task={view === "tasks" ? search.get("task") : null}
+            artifact={view === "assets" ? search.get("artifact") : null}
+            navigateView={(nextView, id) => {
+              const next = new URLSearchParams({ project });
+              if (thread) next.set("thread", thread);
+              if (nextView !== "discussion") next.set("view", nextView);
+              if (id && nextView === "tasks") next.set("task", id);
+              if (id && nextView === "assets") next.set("artifact", id);
+              setSearch(next);
+            }}
             local={local}
             locale={locale}
             selectThread={(id) => select(project, id)}

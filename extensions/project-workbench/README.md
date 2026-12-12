@@ -2,6 +2,14 @@
 
 这是通过 `octop.extensions` 加载的独立 Python 扩展，无需改动 Octop 核心或控制台。登录 Octop 后打开同源的 `/workspace`。
 
+## 0.9 原生任务、资料与成果
+
+在 Octop「群聊」打开项目，使用「任务」查看执行状态、历史与原讨论；派单人或项目管理员可重试失败或中断任务、取消仍在排队的任务。对相应成功执行可「归档成果」，再到「资料与成果」下载或验收。
+
+项目成员可上传、添加文件版本和下载，旧版本不覆盖。群聊中选择已启用专家后，可显式选最多三个文本版本或已验收成果，并选择 Markdown 或 CSV。资料绑定该次派单，重试不会自动换成新版本。管理员验收或退回时可留备注；没有通过自动检查的成果不能验收通过。高级工作流与旧链接仍可用 `/workspace`。
+
+升级可保留现有 `OCTOP_HOME` 和工作台 SQLite。使用源码安装时，拉取 Fork 后重装扩展、重新构建控制台，再重启。**此版没有将工作台存储迁移到 PostgreSQL**；Octop 主库使用 PostgreSQL 时，工作台仍使用原 SQLite 文件。
+
 ## 0.8 原生菜单
 
 用本 Fork 源码构建控制台、安装 0.8 扩展并重启后，Octop 左侧「对话」与「专家」之间新增 **群聊** 和 **Chief 对话**。群聊旁的 `+` 可新建，首版每个项目一个群，群里可开多个讨论。新旧界面共享项目、成员、讨论及原任务记录；高级功能仍可用原 `/workspace`。基础安装后若只用了现成的 Octop 二进制而未重建 Fork 控制台，仍可使用原页面，但不会出现新菜单。
@@ -109,3 +117,14 @@ uv run --no-sync pytest -q extensions/project-workbench/tests -k real_model
 真实本地模型验收也可验证 Chief 生成功能：真实模型应返回一个可编辑草稿，并且不创建任何任务；确认流程另以 Chromium 和并发 API 用例覆盖。
 
 分阶段 Goal 的验收用例还验证：创建不派单、启动只发当前阶段、无关成果不能越过验收、重复推进不会新增任务、重启后保留证据；本地模型烟雾测试会让两个阶段各完成一次真实文本推理。
+
+### PostgreSQL 主库与工作台 SQLite 的组合复验
+
+若本机有 PostgreSQL 17 的 `initdb`、`pg_ctl`、`pg_dump` 和 `pg_restore`，可在仓库根目录运行：
+
+```sh
+WORKBENCH_POSTGRES_BIN=/usr/lib/postgresql/17/bin \
+uv run --no-sync pytest -q extensions/project-workbench/tests/test_postgres_core_workbench.py
+```
+
+测试自行初始化仅监听本机临时端口的数据库，不连接配置中的数据库。它验证 PostgreSQL 账号库与工作台 SQLite 的配套恢复、用户 ID 和项目权限、原讨论及文件内容、Chief 历史及确认记录。这里验证的是混合部署，**不是工作台数据库迁移**。
