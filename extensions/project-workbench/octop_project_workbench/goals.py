@@ -43,7 +43,10 @@ class GoalStore:
     @staticmethod
     def _row(db: sqlite3.Connection, project: str, goal: str) -> sqlite3.Row:
         row = db.execute(
-            "SELECT * FROM staged_goals WHERE project_id = ? AND id = ?", (project, goal)
+            """SELECT id, project_id, title, status, current_stage, author_id,
+                      created_at, updated_at, completed_at
+                 FROM staged_goals WHERE project_id = ? AND id = ?""",
+            (project, goal),
         ).fetchone()
         if row is None:
             raise ProjectNotFound
@@ -52,7 +55,10 @@ class GoalStore:
     @staticmethod
     def _stages(db: sqlite3.Connection, row: sqlite3.Row) -> list[sqlite3.Row]:
         return db.execute(
-            """SELECT s.*, p.thread_id, p.assignments, p.revision AS current_revision
+            """SELECT s.goal_id, s.position, s.plan_id, s.plan_revision, s.title, s.criteria,
+                      s.require_artifacts, s.reserved, s.started_at, s.accepted_at,
+                      s.accepted_by, s.evidence, p.thread_id, p.assignments,
+                      p.revision AS current_revision
                  FROM goal_stages s JOIN chief_plans p ON p.id = s.plan_id
                 WHERE s.goal_id = ? AND p.project_id = ? ORDER BY s.position""",
             (row["id"], row["project_id"]),
@@ -131,8 +137,7 @@ class GoalStore:
         return [dict(row) for row in rows]
 
     def get(self, project: str, user_id: str, goal: str) -> dict:
-        with self.store.connection() as db:
-            db.execute("BEGIN")
+        with self.store.connection(snapshot=True) as db:
             owner = self.store._visible(db, project, user_id)["role"] == "owner"
             return self._detail(db, self._row(db, project, goal), owner)
 
@@ -170,7 +175,7 @@ class GoalStore:
                         stage.revision,
                         plan["goal"],
                         stage.criteria,
-                        stage.require_artifacts,
+                        int(stage.require_artifacts),
                     ),
                 )
             return self._detail(db, self._row(db, project, goal_id), True)

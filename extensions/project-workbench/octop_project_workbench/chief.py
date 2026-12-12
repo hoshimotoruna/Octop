@@ -87,7 +87,10 @@ class ChiefStore:
     @staticmethod
     def _row(db: sqlite3.Connection, project: str, plan: str) -> sqlite3.Row:
         row = db.execute(
-            "SELECT * FROM chief_plans WHERE project_id = ? AND id = ?", (project, plan)
+            """SELECT id, project_id, author_id, goal, sources, assignments, revision,
+                      status, thread_id, created_at, updated_at, dispatched_at, confirmed_by
+                 FROM chief_plans WHERE project_id = ? AND id = ?""",
+            (project, plan),
         ).fetchone()
         if row is None:
             raise ProjectNotFound
@@ -160,8 +163,7 @@ class ChiefStore:
         return [dict(row) for row in rows]
 
     def get(self, project: str, user_id: str, plan: str) -> dict:
-        with self.store.connection() as db:
-            db.execute("BEGIN")
+        with self.store.connection(snapshot=True) as db:
             role = self.store._visible(db, project, user_id)["role"]
             return self._detail(db, self._row(db, project, plan), role == "owner")
 

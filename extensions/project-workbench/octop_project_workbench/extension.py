@@ -18,6 +18,7 @@ from .chief_conversation import ChiefConversation, ConversationInput
 from .contracts import DeliveryInput, Key
 from .dispatch import catalog_experts, run_queue
 from .goals import AdvanceInput, GoalInput, GoalStore
+from .postgres import PostgresProjectStore, configured_store
 from .store import (
     ExpertNotEnabled,
     InstructionRequired,
@@ -71,8 +72,10 @@ class WorkbenchExtension:
     def store_for(server) -> ProjectStore:
         store = getattr(server, "_project_workbench_store", None)
         if store is None:
-            store = ProjectStore(server.paths.root / "project-workbench" / "projects.sqlite3")
+            store = configured_store(server.paths.root / "project-workbench" / "projects.sqlite3")
             store.initialize()
+            if isinstance(store, PostgresProjectStore):
+                store.open()
             server._project_workbench_store = store
         return store
 
@@ -87,6 +90,10 @@ class WorkbenchExtension:
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
+        store = getattr(server, "_project_workbench_store", None)
+        if isinstance(store, PostgresProjectStore):
+            await asyncio.to_thread(store.close)
+            server._project_workbench_store = None
 
     def configure_app(self, app: FastAPI, server) -> None:
         store = self.store_for(server)

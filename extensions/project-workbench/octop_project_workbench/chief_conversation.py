@@ -93,14 +93,12 @@ class ChiefConversation:
         return True
 
     def history(self, project: str, owner: str) -> dict:
-        with self.store.connection() as db:
-            db.execute("BEGIN")
+        with self.store.connection(snapshot=True) as db:
             self.store._owner(db, project, owner)
             return {"messages": self._messages(self._turns(db, project, owner, VIEW_TURNS))}
 
     def context(self, project: str, owner: str) -> list[dict]:
-        with self.store.connection() as db:
-            db.execute("BEGIN")
+        with self.store.connection(snapshot=True) as db:
             self.store._owner(db, project, owner)
             return self._context(self._turns(db, project, owner, CONTEXT_TURNS))
 
@@ -109,8 +107,7 @@ class ChiefConversation:
         self.store.project(project, owner, owner_only=True)
         lock = self._locks.setdefault((project, owner), asyncio.Lock())
         async with lock:
-            with self.store.connection() as db:
-                db.execute("BEGIN")
+            with self.store.connection(snapshot=True) as db:
                 self.store._owner(db, project, owner)
                 if self._replayed(db, project, owner, body):
                     return {"messages": self._messages(self._turns(db, project, owner, VIEW_TURNS))}

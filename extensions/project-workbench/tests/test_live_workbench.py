@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 
 import httpx
 import pytest
+from octop_project_workbench.migrate_postgres import migrate
+from octop_project_workbench.postgres import DATABASE_ENV
 from playwright.sync_api import expect, sync_playwright
 
 API = "/api/project-workbench/projects"
@@ -508,7 +510,8 @@ def test_live_workbench(tmp_path):
             expect_status(client.get(b_path, headers=a), 404)
 
 
-def test_real_model(tmp_path):
+@pytest.mark.parametrize("cutover", [False, True], ids=["sqlite", "migrated-postgres"])
+def test_real_model(tmp_path, request, cutover):
     provider = os.environ.get("WORKBENCH_REAL_MODEL_URL")
     if not provider:
         pytest.skip("Set WORKBENCH_REAL_MODEL_URL to an OpenAI-compatible local inference server")
@@ -525,7 +528,11 @@ def test_real_model(tmp_path):
     snapshot = tmp_path / "workbench-before-recovery.sqlite3"
     password = "Workbench9" + secrets.token_hex(12)
     env = {
-        **os.environ,
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("OCTOP_DATABASE_") and k != DATABASE_ENV
+        },
         "OCTOP_HOME": str(home),
         "OCTOP_ADMIN_PASSWORD": password,
         "NO_PROXY": "127.0.0.1,localhost",
@@ -795,7 +802,15 @@ def test_real_model(tmp_path):
     workbench = restored / "project-workbench"
     workbench.mkdir(mode=0o700)
     shutil.copy2(snapshot, workbench / "projects.sqlite3")
-    with octop_process(restored, {**env, "OCTOP_HOME": str(restored)}, port) as client:
+    if cutover:
+        base, _ = request.getfixturevalue("postgres_cluster")
+        dsn = base + "/workbench_test"
+        migrate(workbench / "projects.sqlite3", dsn, dry_run=False)
+        env[DATABASE_ENV] = dsn
+    with (
+        record_real_inference(provider) as (proxy, after_calls),
+        octop_process(restored, {**env, "OCTOP_HOME": str(restored)}, port) as client,
+    ):
         a = login(client, "wb-owner", password)
         b = login(client, "wb-member", password)
         for discussion, message_id, result in cases:
@@ -814,3 +829,36 @@ def test_real_model(tmp_path):
         blob = client.get(download, headers=b)
         assert blob.status_code == 200 and blob.text.strip() == reply["result"]
         expect_status(client.get(cases[1][0], headers=a), 404)
+
+        if cutover:
+            # The prior proxy has stopped. Repoint this disposable provider so a newly
+            # written PostgreSQL task uses a real model as well as migrated context.
+            providers = detail(client, a, "/api/admin/providers")
+            selected = next(item for item in providers if item["name"] == "workbench-local-model")
+            expect_status(
+                client.patch(
+                    f"/api/admin/providers/{selected['id']}", headers=a, json={"base_url": proxy}
+                ),
+                200,
+            )
+            sent = expect_status(
+                client.post(
+                    cases[0][0],
+                    headers=b,
+                    json={"body": f"@{EXPERT} Reply OK.", "request_id": "after-cutover"},
+                ),
+                201,
+            )
+            written = wait_for(lambda: task_status(client, b, cases[0][0], "succeeded"), timeout=85)
+            assert written["task_id"] == sent["task_id"]
+            context = json.loads(after_calls[0]["input"]["messages"][-1]["content"])
+            assert context["expert_session"][-1]["answer"] == followup["result"]
+            assert markers[1] not in json.dumps(after_calls[0]["input"])
+            assert len(after_calls) == 1
+            assert (
+                expect_status(
+                    client.post(goal_url + "/advance", headers=a, json={"position": 2}), 200
+                )
+                == complete
+            )
+            assert len(after_calls) == 1

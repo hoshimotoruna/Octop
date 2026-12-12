@@ -9,11 +9,12 @@ import socket
 import subprocess
 import sys
 from contextlib import closing
-from pathlib import Path
 
 import psycopg
 import pytest
 from octop_project_workbench.backup import check_snapshot, create_snapshot
+from octop_project_workbench.migrate_postgres import migrate
+from octop_project_workbench.postgres import DATABASE_ENV
 from test_chief_conversation import chief_model_fixture
 from test_live_workbench import (
     API,
@@ -28,60 +29,22 @@ from test_live_workbench import (
 )
 
 
-def free_port():
-    with closing(socket.socket()) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-@pytest.fixture
-def postgres_cluster(tmp_path):
-    configured = os.environ.get("WORKBENCH_POSTGRES_BIN")
-    if not configured:
-        pytest.skip("Set WORKBENCH_POSTGRES_BIN to a local PostgreSQL binary directory")
-    binaries = Path(configured).resolve()
-    data = tmp_path / "postgres"
-    port = free_port()
-    local_env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
-    base = f"postgresql://workbench_pg@127.0.0.1:{port}"
-
-    def run(command, *args):
-        subprocess.run([binaries / command, *args], env=local_env, check=True, timeout=60)
-
-    run(
-        "initdb", "-D", data, "-U", "workbench_pg", "--auth=trust", "--encoding=UTF8", "--no-locale"
-    )
-    run(
-        "pg_ctl",
-        "-D",
-        data,
-        "-l",
-        tmp_path / "postgres.log",
-        "-w",
-        "start",
-        "-o",
-        f"-h 127.0.0.1 -p {port} -k ''",
-    )
-    try:
-        with psycopg.connect(base + "/postgres", autocommit=True) as connection:
-            connection.execute("CREATE DATABASE workbench_test")
-            connection.execute("CREATE DATABASE workbench_restore")
-        yield base, run
-    finally:
-        run("pg_ctl", "-D", data, "-w", "stop", "-m", "fast")
-
-
-def test_postgres_accounts_and_sqlite_workbench_restore(tmp_path, postgres_cluster):
+@pytest.mark.parametrize("cutover", [False, True], ids=["paired-sqlite", "migrated-workbench"])
+def test_postgres_accounts_and_workbench_restore(tmp_path, postgres_cluster, cutover):
     base, run_pg = postgres_cluster
     source = base + "/workbench_test"
     target = base + "/workbench_restore"
     home = tmp_path / "octop"
     home.mkdir()
     password = "Workbench9" + secrets.token_hex(12)
-    port = free_port()
+    with closing(socket.socket()) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
     env = {
         **{
-            key: value for key, value in os.environ.items() if not key.startswith("OCTOP_DATABASE_")
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("OCTOP_DATABASE_") and key != DATABASE_ENV
         },
         "OCTOP_HOME": str(home),
         "OCTOP_DATABASE_URL": source,
@@ -204,6 +167,14 @@ def test_postgres_accounts_and_sqlite_workbench_restore(tmp_path, postgres_clust
         restored_db.parent.mkdir(mode=0o700)
         shutil.copy2(snapshot, restored_db)
         restored_env = {**env, "OCTOP_HOME": str(restored), "OCTOP_DATABASE_URL": target}
+        if cutover:
+            assert (
+                migrate(restored_db, target, dry_run=False)["tables"]["chief_conversation_turns"][
+                    "rows"
+                ]
+                == 1
+            )
+            restored_env[DATABASE_ENV] = target
         with octop_process(restored, restored_env, port) as client:
             owner = login(client, "wb-owner", password)
             member = login(client, "wb-member", password)
@@ -223,5 +194,41 @@ def test_postgres_accounts_and_sqlite_workbench_restore(tmp_path, postgres_clust
                 ),
                 200,
             )
-            assert again["tasks"] == confirmed["tasks"]
+            assert again == confirmed
+            replay = expect_status(
+                client.post(
+                    conversation,
+                    headers=owner,
+                    json={"message": "整理检查表", "request_id": "pg-chief-one"},
+                ),
+                201,
+            )
+            assert replay == dialogue
             assert len(calls) == 3
+
+        if cutover:
+            # One final cold restore, now with both account and workbench schemas
+            # in the same real database dump. The SQLite file is not needed.
+            with psycopg.connect(base + "/postgres", autocommit=True) as connection:
+                connection.execute("CREATE DATABASE workbench_both_restore")
+            recovery_dsn = base + "/workbench_both_restore"
+            both = tmp_path / "both.dump"
+            run_pg("pg_dump", "--format=custom", "--no-owner", "--file", both, target)
+            run_pg("pg_restore", "--exit-on-error", "--no-owner", "--dbname", recovery_dsn, both)
+            pg_only = tmp_path / "pg-only"
+            shutil.copytree(restored, pg_only, ignore=shutil.ignore_patterns("project-workbench"))
+            recovered_env = {
+                **restored_env,
+                "OCTOP_HOME": str(pg_only),
+                "OCTOP_DATABASE_URL": recovery_dsn,
+                DATABASE_ENV: recovery_dsn,
+            }
+            with octop_process(pg_only, recovered_env, port) as client:
+                owner = login(client, "wb-owner", password)
+                member = login(client, "wb-member", password)
+                outsider = login(client, "wb-outsider", password)
+                assert detail(client, owner, "/api/auth/me")["id"] == expected_owner
+                assert detail(client, owner, conversation) == dialogue
+                assert detail(client, member, thread)[-1]["result"] == reply["result"]
+                expect_status(client.get(thread, headers=outsider), 404)
+                assert len(calls) == 3

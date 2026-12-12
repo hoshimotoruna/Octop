@@ -1,4 +1,4 @@
-"""SQLite state for the workbench; every discussion query is project-scoped."""
+"""Workbench state; every discussion query is project-scoped."""
 
 from __future__ import annotations
 
@@ -173,12 +173,16 @@ class ProjectStore:
         self.path = path
 
     @contextmanager
-    def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+    def connection(
+        self, *, write: bool = False, snapshot: bool = False
+    ) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             if write:
                 db.execute("BEGIN IMMEDIATE")
+            elif snapshot:
+                db.execute("BEGIN")
             yield db
 
     def initialize(self) -> None:
@@ -301,7 +305,7 @@ class ProjectStore:
             self._owner(db, project_id, user_id)
             if member_id != user_id:
                 db.execute(
-                    "INSERT OR IGNORE INTO members (project_id, user_id) VALUES (?, ?)",
+                    "INSERT INTO members (project_id, user_id) VALUES (?, ?) ON CONFLICT (project_id, user_id) DO NOTHING",
                     (project_id, member_id),
                 )
 
@@ -318,7 +322,7 @@ class ProjectStore:
         with self.connection(write=True) as db:
             self._owner(db, project_id, user_id)
             db.execute(
-                "INSERT OR IGNORE INTO enabled_experts (project_id, expert_id) VALUES (?, ?)",
+                "INSERT INTO enabled_experts (project_id, expert_id) VALUES (?, ?) ON CONFLICT (project_id, expert_id) DO NOTHING",
                 (project_id, expert_id),
             )
 
@@ -431,8 +435,9 @@ class ProjectStore:
             )
             bind_inputs(db, project_id, task_id, version_ids, delivery)
             db.execute(
-                """INSERT OR IGNORE INTO expert_sessions
-                   (id, project_id, thread_id, expert_id, created_at) VALUES (?, ?, ?, ?, ?)""",
+                """INSERT INTO expert_sessions
+                   (id, project_id, thread_id, expert_id, created_at) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (project_id, thread_id, expert_id) DO NOTHING""",
                 (uuid4().hex, project_id, root, expert_id, now),
             )
             db.execute(
@@ -507,7 +512,7 @@ class ProjectStore:
                 cursor = row[0]
             rows = db.execute(
                 TASK_VIEW
-                + """ WHERE t.project_id = ? AND (? IS NULL OR t.rowid < ?)
+                + """ WHERE t.project_id = ? AND (CAST(? AS BIGINT) IS NULL OR t.rowid < ?)
                       ORDER BY t.rowid DESC LIMIT ?""",
                 (project_id, cursor, cursor, limit + 1),
             ).fetchall()
@@ -522,8 +527,7 @@ class ProjectStore:
         }
 
     def task_detail(self, project_id: str, user_id: str, task_id: str) -> dict:
-        with self.connection() as db:
-            db.execute("BEGIN")
+        with self.connection(snapshot=True) as db:
             project = self._visible(db, project_id, user_id)
             task = self._task(db, project_id, task_id)
             runs = db.execute(
@@ -557,14 +561,13 @@ class ProjectStore:
                      JOIN session_tasks st ON st.session_id = s.id
                      JOIN tasks t ON t.id = st.task_id AND t.project_id = s.project_id
                     WHERE s.project_id = ?
-                    GROUP BY s.id ORDER BY latest DESC LIMIT 50""",
+                    GROUP BY s.id, m.body ORDER BY latest DESC LIMIT 50""",
                 (project_id,),
             ).fetchall()
         return [dict(row) for row in rows]
 
     def session(self, project_id: str, user_id: str, session_id: str) -> dict:
-        with self.connection() as db:
-            db.execute("BEGIN")
+        with self.connection(snapshot=True) as db:
             self._visible(db, project_id, user_id)
             row = db.execute(
                 """SELECT s.id, s.thread_id, s.expert_id, m.body AS topic

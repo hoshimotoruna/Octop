@@ -6,7 +6,9 @@ import asyncio
 import json
 import logging
 import sqlite3
+from contextlib import suppress
 
+import psycopg
 from langchain_core.messages import HumanMessage, SystemMessage
 from octop_harness.llm.invoke_helpers import bind_call_options
 
@@ -140,7 +142,10 @@ async def _run_worker(server, store: ProjectStore) -> None:
             try:
                 result = await invoke_expert(server, store, task)
             except asyncio.CancelledError:
-                store.finish_task(task, error="interrupted")
+                # If the store is temporarily unavailable, the lease still
+                # expires. Do not swallow shutdown cancellation and keep polling.
+                with suppress(sqlite3.Error, psycopg.Error):
+                    store.finish_task(task, error="interrupted")
                 raise
             except DispatchError as exc:
                 store.finish_task(task, error=str(exc))
@@ -154,6 +159,6 @@ async def _run_worker(server, store: ProjectStore) -> None:
                 store.finish_task(task, error="execution_failed")
             else:
                 store.finish_task(task, result=result)
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, psycopg.Error) as exc:
             logger.warning("workbench queue database error (%s)", type(exc).__name__)
             await asyncio.sleep(2)

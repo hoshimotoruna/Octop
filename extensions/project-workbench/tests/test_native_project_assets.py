@@ -13,6 +13,8 @@ from contextlib import closing
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from octop_project_workbench.migrate_postgres import migrate
+from octop_project_workbench.postgres import DATABASE_ENV
 from playwright.sync_api import expect, sync_playwright
 from test_chief_conversation import chief_model_fixture
 from test_live_workbench import (
@@ -26,7 +28,8 @@ from test_live_workbench import (
 )
 
 
-def test_native_file_versions_task_history_and_artifact_review(tmp_path):
+@pytest.mark.parametrize("cutover", [False, True], ids=["sqlite", "migrated-postgres"])
+def test_native_file_versions_task_history_and_artifact_review(tmp_path, request, cutover):
     if os.environ.get("WORKBENCH_BROWSER") != "1":
         pytest.skip("Set WORKBENCH_BROWSER=1 and build the Octop dashboard")
     with closing(socket.socket()) as sock:
@@ -37,7 +40,9 @@ def test_native_file_versions_task_history_and_artifact_review(tmp_path):
     password = "Workbench9" + secrets.token_hex(12)
     env = {
         **{
-            key: value for key, value in os.environ.items() if not key.startswith("OCTOP_DATABASE_")
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("OCTOP_DATABASE_") and key != DATABASE_ENV
         },
         "OCTOP_HOME": str(home),
         "OCTOP_ADMIN_PASSWORD": password,
@@ -225,6 +230,11 @@ def test_native_file_versions_task_history_and_artifact_review(tmp_path):
                 owner.get_by_role("button", name="下载成果", exact=True).click()
             assert output_download.value.path().read_text().strip() == "专家已回写：" + instruction
 
+        if cutover:
+            base, _ = request.getfixturevalue("postgres_cluster")
+            dsn = base + "/workbench_test"
+            migrate(home / "project-workbench" / "projects.sqlite3", dsn, dry_run=False)
+            env[DATABASE_ENV] = dsn
         with octop_process(home, env, port) as client:
             owner.goto(artifact_url)
             expect(owner.get_by_text("验收备注：" + reviewed_note, exact=True)).to_be_visible()

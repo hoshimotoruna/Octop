@@ -268,8 +268,18 @@ class AssetStore:
         db.execute(
             """INSERT INTO file_versions
                (id, file_id, version, author_id, created_at, size, digest, is_text, body)
-               VALUES (:id, :file_id, :version, :author_id, :created_at, :size, :digest, :is_text, :body)""",
-            {**data, "body": body},
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                data["id"],
+                file_id,
+                number,
+                author_id,
+                data["created_at"],
+                data["size"],
+                data["digest"],
+                int(data["is_text"]),
+                body,
+            ),
         )
         return data
 
