@@ -180,7 +180,8 @@ def test_native_file_versions_task_history_and_artifact_review(tmp_path, request
             owner.get_by_role("menuitem").filter(
                 has_text=re.compile("运维|Ops|Operations", re.I)
             ).click()
-            owner.get_by_role("textbox", name="消息", exact=True).fill(instruction)
+            owner.get_by_role("textbox", name="消息", exact=True).press("End")
+            owner.keyboard.insert_text(instruction)
             owner.get_by_role("button", name="任务资料与交付格式").click()
             sources = owner.get_by_role("combobox", name="派单资料版本", exact=True)
             sources.click()
@@ -188,7 +189,7 @@ def test_native_file_versions_task_history_and_artifact_review(tmp_path, request
                 "brief.txt · v1", exact=True
             ).click()
             owner.get_by_role("textbox", name="消息", exact=True).click()
-            owner.get_by_role("button", name="创建任务", exact=True).click()
+            owner.get_by_role("button", name="发送", exact=True).click()
             expect(owner.get_by_role("log")).to_contain_text(
                 "专家已回写：" + instruction, timeout=20000
             )

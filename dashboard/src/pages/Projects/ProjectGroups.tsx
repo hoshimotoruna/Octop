@@ -39,7 +39,9 @@ import {
   type FormEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
+import Markdown from "react-markdown";
 import { Link, useSearchParams } from "react-router-dom";
+import remarkGfm from "remark-gfm";
 import { request } from "../../api/request";
 import { ApiResponseError } from "../../api/responseError";
 import { publicUrl } from "../../utils/publicUrl";
@@ -113,6 +115,8 @@ type Message = {
   reply_count?: number;
 };
 type Feed = { items: Message[]; next_before: string | null };
+type AgentMention = { id: string; prefix: string };
+const leadingMention = /^@([^@\r\n]{0,80})$/u;
 const feedPath = (id: string) => projectPath(id) + "/feed";
 type Read<T> = { data?: T; error?: unknown };
 
@@ -293,6 +297,83 @@ function taskStatus(status: string, local: Localize) {
   return <Tag color={color}>{local(zh, en)}</Tag>;
 }
 
+function TaskReply({
+  message,
+  name,
+  local,
+  openTask,
+}: {
+  message: Message;
+  name: string;
+  local: Localize;
+  openTask: (id: string) => void;
+}) {
+  const { result, status, task_id: taskId } = message;
+  if (!status || !taskId) return null;
+  const finished = status === "succeeded" && Boolean(result);
+  const long =
+    result && (result.length > 660 || result.split("\n").length > 14);
+  // Results are generated text. No embedded images, remote requests or HTML.
+  const output = finished && (
+    <div className={styles.resultText}>
+      <Markdown
+        skipHtml
+        remarkPlugins={[remarkGfm]}
+        disallowedElements={["img", "a", "input"]}
+        unwrapDisallowed
+      >
+        {result}
+      </Markdown>
+    </div>
+  );
+  return (
+    <article
+      className={styles.agentMessage}
+      aria-label={local(name + "的回复", "Reply from " + name)}
+    >
+      <span className={styles.personAvatar} aria-hidden>
+        <Sparkles size={17} />
+      </span>
+      <div className={styles.messageInner}>
+        <div className={styles.messageMeta}>
+          <strong>{name}</strong>
+          <span className={styles.agentLabel}>{local("智能体", "Agent")}</span>
+        </div>
+        <div className={styles.agentBubble}>
+          <div className={styles.taskProgress}>
+            {taskStatus(status, local)}
+            <Button type="link" size="small" onClick={() => openTask(taskId)}>
+              {local("查看任务", "View task")}
+            </Button>
+          </div>
+          {status === "failed" && (
+            <div className={styles.taskNote}>
+              {local(
+                "执行失败，可在任务详情查看原因和重试。",
+                "The task failed. Open it to see why and retry.",
+              )}
+            </div>
+          )}
+          {finished &&
+            (long ? (
+              <details className={styles.result}>
+                <summary>
+                  {local("展开完整结果", "Expand full result")}
+                  <span className={styles.resultPreview}>
+                    {result?.slice(0, 165).trimEnd()}…
+                  </span>
+                </summary>
+                {output}
+              </details>
+            ) : (
+              output
+            ))}
+        </div>
+      </div>
+    </article>
+  );
+}
+
 function Conversation({
   project,
   thread,
@@ -318,9 +399,20 @@ function Conversation({
   refresh: number;
   onThread: (id: string) => void;
 }) {
-  const [text, setText] = useState("");
-  const [agent, setAgent] = useState(draft?.expertId);
-  const [mentionOpen, setMentionOpen] = useState(false);
+  const labels = Object.fromEntries(
+    experts.map((expert) => [expert.id, expertName(expert, locale)]),
+  );
+  const [mention, setMention] = useState<AgentMention | null>(() => {
+    const id = draft?.expertId;
+    return id && enabled.includes(id)
+      ? { id, prefix: "@" + (labels[id] ?? id) }
+      : null;
+  });
+  const [text, setText] = useState(mention ? mention.prefix + " " : "");
+  const [mentionMenu, setMentionMenu] = useState<"typing" | "button" | null>(
+    null,
+  );
+  const mentionOpen = mentionMenu !== null;
   const [optionsOpen, setOptionsOpen] = useState(Boolean(draft?.source));
   const [history, setHistory] = useState<Feed>();
   const [historyError, setHistoryError] = useState(false);
@@ -352,7 +444,9 @@ function Conversation({
   const action = useAction();
   const pending = useRef(false);
   const attempt = useRef<{ key: string; id: string } | null>(null);
-  const dispatch = agent !== undefined && enabled.includes(agent);
+  const dispatch = mention !== null && enabled.includes(mention.id);
+  const content = (dispatch ? text.slice(mention.prefix.length) : text).trim();
+  const body = dispatch ? "@" + mention.id + " " + content : content;
   const messages = thread
     ? discussion.data ?? []
     : [
@@ -452,9 +546,6 @@ function Conversation({
     (csvHeaders.length > 24 ||
       csvHeaders.some((header) => header.length > 80) ||
       new Set(csvHeaders).size !== csvHeaders.length);
-  const labels = Object.fromEntries(
-    experts.map((expert) => [expert.id, expertName(expert, locale)]),
-  );
   const time = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", {
     month: "numeric",
     day: "numeric",
@@ -465,8 +556,6 @@ function Conversation({
   const send = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const signal = action.current?.signal;
-    const content = text.trim();
-    const body = dispatch ? "@" + agent + " " + content : content;
     if (
       !signal ||
       signal.aborted ||
@@ -508,9 +597,9 @@ function Conversation({
       attempt.current = null;
       forceBottom.current = true;
       setText("");
-      setAgent(undefined);
+      setMention(null);
       setOptionsOpen(false);
-      setMentionOpen(false);
+      setMentionMenu(null);
       setVersionIds([]);
       setFormat("md");
       setHeaders("");
@@ -525,17 +614,24 @@ function Conversation({
   };
 
   const insertMention = (id: string) => {
-    setAgent(id);
-    setText((previous) =>
-      previous.replace(/(?:^|\s)@[\p{L}\p{N}._-]*$/u, "").trimEnd(),
-    );
-    setMentionOpen(false);
+    const prefix = "@" + (labels[id] ?? id);
+    const remaining = mention
+      ? text.slice(mention.prefix.length).trimStart()
+      : mentionMenu === "typing"
+      ? ""
+      : text.trimStart();
+    setMention({ id, prefix });
+    setText(prefix + " " + remaining);
+    setMentionMenu(null);
     textarea.current?.focus();
   };
   const textarea = useRef<import("antd/es/input/TextArea").TextAreaRef>(null);
   const mentionWrap = useRef<HTMLDivElement>(null);
   const chooser = useRef<HTMLButtonElement>(null);
-  const mentionFilter = /@([\p{L}\p{N}._-]+)$/u.exec(text)?.[1]?.toLowerCase();
+  const mentionFilter =
+    mentionMenu === "typing"
+      ? leadingMention.exec(text)?.[1]?.trimEnd().toLowerCase()
+      : "";
   const matchingAgents = enabled.filter(
     (id) =>
       !mentionFilter ||
@@ -550,7 +646,7 @@ function Conversation({
         !mentionWrap.current?.contains(event.target) &&
         !textarea.current?.resizableTextArea?.textArea?.contains(event.target)
       )
-        setMentionOpen(false);
+        setMentionMenu(null);
     };
     document.addEventListener("pointerdown", closeOutside, true);
     return () =>
@@ -676,44 +772,16 @@ function Conversation({
                           : local("回复", "Reply")}
                       </Button>
                     )}
-                    {message.expert_id && message.status && (
-                      <aside className={styles.outcome}>
-                        <div className={styles.outcomeHead}>
-                          <Sparkles size={16} />
-                          <strong>
-                            {labels[message.expert_id] ?? message.expert_id}
-                          </strong>
-                          {taskStatus(message.status, local)}
-                        </div>
-                        {message.result && (
-                          <details className={styles.result}>
-                            <summary>
-                              {local("查看执行结果", "View result")}
-                            </summary>
-                            <div>{message.result}</div>
-                          </details>
-                        )}
-                        {message.task_id && (
-                          <Button
-                            type="link"
-                            size="small"
-                            onClick={() => openTask(message.task_id!)}
-                          >
-                            {local("查看任务", "View task")}
-                          </Button>
-                        )}
-                        {message.status === "failed" && (
-                          <p>
-                            {local(
-                              "派单未成功，可打开任务查看执行记录。",
-                              "Dispatch failed. Open the task to view its runs.",
-                            )}
-                          </p>
-                        )}
-                      </aside>
-                    )}
                   </div>
                 </article>
+                {message.expert_id && (
+                  <TaskReply
+                    message={message}
+                    name={labels[message.expert_id] ?? message.expert_id}
+                    local={local}
+                    openTask={openTask}
+                  />
+                )}
               </div>
             ))}
           </div>
@@ -756,23 +824,6 @@ function Conversation({
               }
             />
           )}
-          {dispatch && (
-            <span className={styles.selectedMention}>
-              <AtSign size={15} />
-              {labels[agent!] ?? agent}
-              <Button
-                type="text"
-                size="small"
-                icon={<X size={14} />}
-                aria-label={local("取消派单模式", "Switch to message mode")}
-                onClick={() => {
-                  setAgent(undefined);
-                  setOptionsOpen(false);
-                  textarea.current?.focus();
-                }}
-              />
-            </span>
-          )}
           <Input.TextArea
             ref={textarea}
             aria-label={
@@ -783,14 +834,31 @@ function Conversation({
             value={text}
             onChange={(event) => {
               const value = event.target.value;
+              const keepsMention =
+                mention &&
+                value.startsWith(mention.prefix) &&
+                (value === mention.prefix ||
+                  /^\s/u.test(value.slice(mention.prefix.length)));
               setText(value);
-              if (!dispatch && enabled.length)
-                setMentionOpen(/(?:^|\s)@[\p{L}\p{N}._-]*$/u.test(value));
+              if (!keepsMention) {
+                setMention(null);
+                if (mention) {
+                  setOptionsOpen(false);
+                  setFormat("md");
+                  setHeaders("");
+                }
+              }
+              setMentionMenu(
+                !keepsMention && enabled.length && leadingMention.test(value)
+                  ? "typing"
+                  : null,
+              );
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Escape" && mentionOpen) {
                 event.stopPropagation();
-                setMentionOpen(false);
+                setMentionMenu(null);
               } else if (event.key === "ArrowDown" && mentionOpen) {
                 event.preventDefault();
                 mentionWrap.current
@@ -799,29 +867,19 @@ function Conversation({
               }
             }}
             onPressEnter={(event) => {
-              if (
-                event.shiftKey ||
-                event.nativeEvent.isComposing ||
-                mentionOpen
-              )
-                return;
+              if (event.shiftKey || event.nativeEvent.isComposing) return;
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             }}
             disabled={sending}
             autoSize={{ minRows: 2, maxRows: 5 }}
-            maxLength={dispatch ? 3999 - agent!.length : 4000}
-            placeholder={
-              dispatch
-                ? local(
-                    "写下要交给智能体的任务…",
-                    "Describe the task for this agent…",
-                  )
-                : local(
-                    "写消息，输入 @ 选择智能体…",
-                    "Write a message, or type @ to select an agent…",
-                  )
+            maxLength={
+              dispatch ? 3999 - mention.id.length + mention.prefix.length : 4000
             }
+            placeholder={local(
+              "写消息，句首输入 @ 可点名智能体…",
+              "Write a message, or start with @ to address an agent…",
+            )}
           />
           {dispatch && (optionsOpen || versionIds.length > 0) && (
             <div className={styles.dispatchOptions}>
@@ -896,7 +954,7 @@ function Conversation({
                   if (event.key === "Escape") {
                     event.preventDefault();
                     event.stopPropagation();
-                    setMentionOpen(false);
+                    setMentionMenu(null);
                     chooser.current?.focus();
                   } else if (
                     event.key === "ArrowDown" ||
@@ -933,7 +991,7 @@ function Conversation({
                   aria-haspopup="menu"
                   aria-expanded={mentionOpen}
                   disabled={sending}
-                  onClick={() => setMentionOpen(!mentionOpen)}
+                  onClick={() => setMentionMenu(mentionOpen ? null : "button")}
                 >
                   <AtSign size={16} /> {local("智能体", "Agent")}
                 </button>
@@ -945,8 +1003,8 @@ function Conversation({
                   >
                     <small>
                       {local(
-                        "选择一位群内智能体来派单",
-                        "Select a group agent to create a task",
+                        "点名一位群内智能体",
+                        "Address an agent in this group",
                       )}
                     </small>
                     {matchingAgents.map((id) => (
@@ -980,23 +1038,24 @@ function Conversation({
                 onClick={() => setOptionsOpen(!optionsOpen)}
               />
             )}
-            <span className={styles.sendMode}>
-              {dispatch
-                ? local("执行结果回到原讨论", "Results return to this thread")
-                : local("只发消息，不执行任务", "Sends a message only")}
-            </span>
+            {dispatch && (
+              <span className={styles.sendHint}>
+                {local("智能体会在原讨论回复", "The agent will reply here")}
+              </span>
+            )}
             <Button
               htmlType="submit"
               type="primary"
               icon={<Send size={15} />}
-              disabled={!text.trim() || invalidHeaders || missingExpert}
+              disabled={
+                !content ||
+                body.length > 4000 ||
+                invalidHeaders ||
+                missingExpert
+              }
               loading={sending}
             >
-              {dispatch
-                ? local("创建任务", "Create task")
-                : thread
-                ? local("发送回复", "Send reply")
-                : local("发送消息", "Send message")}
+              {local("发送", "Send")}
             </Button>
           </div>
           {Boolean(error) && (

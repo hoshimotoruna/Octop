@@ -220,7 +220,7 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             owner.get_by_role("textbox", name="消息", exact=True).fill(
                 f"@{market_id} 不要执行这条普通消息"
             )
-            owner.get_by_role("button", name="发送消息", exact=True).click()
+            owner.get_by_role("button", name="发送", exact=True).click()
             expect(owner.get_by_role("log")).to_contain_text("不要执行这条普通消息")
             assert (
                 expect_status(client.get(preset_api + "/tasks", headers=owner_api), 200)["items"]
@@ -228,20 +228,54 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             )
             owner.get_by_role("textbox", name="消息", exact=True).fill("@市场")
             owner.get_by_role("menuitem", name="市场分析", exact=True).click()
-            owner.get_by_role("textbox", name="消息", exact=True).fill("整理已提供的市场资料")
-            owner.get_by_role("button", name="创建任务", exact=True).click()
-            expect(owner.get_by_text("已完成", exact=True)).to_be_visible(timeout=20000)
-            owner.get_by_text("查看执行结果", exact=True).click()
-            expect(
-                owner.get_by_text("专家已回写：整理已提供的市场资料", exact=True)
-            ).to_be_visible()
+            composer = owner.get_by_role("textbox", name="消息", exact=True)
+            expect(composer).to_have_value("@市场分析 ")
+            expect(owner.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+            composer.press("End")
+            owner.keyboard.insert_text("整理已提供的市场资料")
+            # A native message and its task commit together even if the receipt is lost.
+            receipts = []
+            thread_endpoint = "**/api/project-workbench/projects/*/threads"
+
+            def lose_receipt(route):
+                if route.request.method != "POST":
+                    route.continue_()
+                    return
+                receipts.append(route.request.post_data_json["request_id"])
+                assert route.fetch().status == 201
+                route.abort("failed")
+
+            owner.route(thread_endpoint, lose_receipt)
+            owner.get_by_role("button", name="发送", exact=True).click()
+            expect(owner.get_by_text("暂时无法完成，请重试。", exact=True)).to_be_visible()
+            expect(composer).to_have_value("@市场分析 整理已提供的市场资料")
+            owner.unroute(thread_endpoint, lose_receipt)
+            with owner.expect_request(
+                lambda request: request.method == "POST" and request.url.endswith("/threads")
+            ) as retry:
+                owner.get_by_role("button", name="发送", exact=True).click()
+            assert retry.value.post_data_json["request_id"] == receipts[0]
+            reply = owner.get_by_role("article", name="市场分析的回复", exact=True)
+            expect(reply).to_contain_text("专家已回写：整理已提供的市场资料", timeout=20000)
+            expect(reply.get_by_text("已完成", exact=True)).to_be_visible()
+            expect(reply).to_have_count(1)
+            owner.reload()
+            expect(reply).to_contain_text("专家已回写：整理已提供的市场资料")
+            assert (
+                len(
+                    expect_status(client.get(preset_api + "/tasks", headers=owner_api), 200)[
+                        "items"
+                    ]
+                )
+                == 1
+            )
             assert len(calls) == 1 and calls[-1]["tools"] is None
             owner.get_by_role("navigation", name="已加入的群聊").get_by_role(
                 "button", name="原生试用群"
             ).click()
 
             owner.get_by_role("textbox", name="消息").fill(first_message)
-            owner.get_by_role("button", name="发送消息", exact=True).click()
+            owner.get_by_role("button", name="发送", exact=True).click()
             expect(owner.get_by_role("log")).to_contain_text(first_message)
             owner.get_by_role("button", name="回复", exact=True).click()
             expect(owner).to_have_url(re.compile(r"/projects\?project=.+&thread=.+"))
@@ -259,13 +293,17 @@ def test_native_project_sidebar_and_chief(tmp_path, request, database):
             expect(member.get_by_role("button", name="创建智能体", exact=True)).to_have_count(0)
             expect(member.get_by_text("群资料员", exact=True)).to_be_visible()
             member.get_by_role("dialog").locator(".octop-drawer-close").click()
+            member.set_viewport_size({"width": 390, "height": 844})
             member.get_by_role("button", name="回复", exact=True).click()
             discussion = member.get_by_role("dialog", name="讨论串")
             discussion.get_by_role("button", name="@智能体", exact=True).click()
             discussion.get_by_role("menuitem", name=names["ops-engineer"], exact=True).click()
-            expect(discussion.get_by_role("button", name="创建任务", exact=True)).to_be_disabled()
-            discussion.get_by_role("textbox", name="回复消息").fill(secret_message)
-            discussion.get_by_role("button", name="创建任务", exact=True).click()
+            expect(discussion.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+            reply_composer = discussion.get_by_role("textbox", name="回复消息")
+            expect(reply_composer).to_have_value(f"@{names['ops-engineer']} ")
+            reply_composer.press("End")
+            member.keyboard.insert_text(secret_message)
+            discussion.get_by_role("button", name="发送", exact=True).click()
             owner.bring_to_front()
             expect(owner.get_by_role("dialog", name="讨论串").get_by_role("log")).to_contain_text(
                 "专家已回写：" + secret_message, timeout=20000
