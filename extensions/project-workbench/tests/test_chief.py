@@ -9,9 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
-from octop_project_workbench.assets import AssetError, AssetStore
-from octop_project_workbench.chief import ChiefStore, DraftInput, EditInput
-from octop_project_workbench.store import OwnerRequired, ProjectNotFound, ProjectStore
+from octop.workbench.octop_project_workbench.assets import AssetError, AssetStore
+from octop.workbench.octop_project_workbench.chief import ChiefStore, DraftInput, EditInput
+from octop.workbench.octop_project_workbench.store import (
+    OwnerRequired,
+    ProjectNotFound,
+    ProjectStore,
+)
 from playwright.sync_api import expect, sync_playwright
 from test_live_workbench import (
     API,

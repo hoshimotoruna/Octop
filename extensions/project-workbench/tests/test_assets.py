@@ -11,8 +11,8 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from octop_project_workbench.assets import MAX_UPLOAD, AssetError, AssetStore
-from octop_project_workbench.store import (
+from octop.workbench.octop_project_workbench.assets import MAX_UPLOAD, AssetError, AssetStore
+from octop.workbench.octop_project_workbench.store import (
     SCHEMA,
     OwnerRequired,
     ProjectNotFound,

@@ -19,8 +19,8 @@ from urllib.parse import urlparse
 
 import httpx
 import pytest
-from octop_project_workbench.migrate_postgres import migrate
-from octop_project_workbench.postgres import DATABASE_ENV
+from octop.workbench.octop_project_workbench.migrate_postgres import migrate
+from octop.workbench.octop_project_workbench.postgres import DATABASE_ENV
 from playwright.sync_api import expect, sync_playwright
 
 API = "/api/project-workbench/projects"
@@ -38,12 +38,14 @@ def wait_for(callback, timeout=25):
 
 
 @contextmanager
-def octop_process(home, env, port):
+def octop_process(home, env, port, *, installed_python=None):
     log = home / "test-server.log"
+    python = [installed_python, "-I"] if installed_python else [sys.executable]
     with log.open("ab") as output:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "octop", "run", "--host", "127.0.0.1", "--port", str(port)],
+            [*python, "-m", "octop", "run", "--host", "127.0.0.1", "--port", str(port)],
             env=env,
+            cwd=home.parent if installed_python else None,
             stdout=output,
             stderr=subprocess.STDOUT,
         )
@@ -789,7 +791,7 @@ def test_real_model(tmp_path, request, cutover):
         assert complete["status"] == "completed"
         assert complete["stages"][0]["evidence"][0]["artifact_id"] == output["id"]
 
-        backup_command = [sys.executable, "-m", "octop_project_workbench.backup"]
+        backup_command = [sys.executable, "-m", "octop.workbench.backup"]
         subprocess.run(backup_command + ["create", "--output", str(snapshot)], env=env, check=True)
         subprocess.run(backup_command + ["check", str(snapshot), "--require-idle"], check=True)
         later = post(client, b, first_thread, "A message committed after the snapshot.")

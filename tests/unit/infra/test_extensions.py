@@ -69,7 +69,26 @@ def demo(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Demo]:
 
 
 def test_broken_extension_is_skipped(demo: _Demo) -> None:
-    assert [e.name for e in load_extensions()] == ["demo"]
+    assert [e.name for e in load_extensions()] == ["demo", "project_workbench"]
+
+
+def test_bundled_workbench_supersedes_legacy_entry_point(
+    monkeypatch: pytest.MonkeyPatch, demo: _Demo
+) -> None:
+    from octop.workbench.octop_project_workbench.extension import extension
+
+    def fail_if_loaded() -> None:
+        pytest.fail("Do not import the old standalone Workbench")
+
+    legacy = SimpleNamespace(name="project_workbench", load=fail_if_loaded)
+    monkeypatch.setattr(extensions, "entry_points", lambda group: [legacy, _entry("demo", demo)])
+    loaded = load_extensions()
+    assert [e.name for e in loaded] == ["demo", "project_workbench"]
+    assert loaded[1].obj is extension
+    assert (
+        len([name for name, _ in extensions.extension_hooks("on_startup") if name == legacy.name])
+        == 1
+    )
 
 
 def test_public_paths_must_stay_under_api(monkeypatch: pytest.MonkeyPatch, demo: _Demo) -> None:

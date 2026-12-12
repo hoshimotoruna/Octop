@@ -5,8 +5,8 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from octop_project_workbench.backup import check_snapshot, create_snapshot, main
-from octop_project_workbench.store import ProjectStore
+from octop.workbench.octop_project_workbench.backup import check_snapshot, create_snapshot, main
+from octop.workbench.octop_project_workbench.store import ProjectStore
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 # Octop 项目工作台：小组试用与恢复演练
 
-建议先用 **一个单实例、两个项目、三个测试账号** 跑一次。不接生产账号、真实客户材料、IM 网关或定时任务。模型可用本机 OpenAI 兼容服务，第一轮不需要购买模型额度。这个流程适用于从源码启动的 Octop 1.0.3b12 和工作台 0.9.2。
+建议先用 **一个单实例、两个项目、三个测试账号** 跑一次。不接生产账号、真实客户材料、IM 网关或定时任务。模型可用本机 OpenAI 兼容服务，第一轮不需要购买模型额度。这个流程适用于从源码启动的 Octop 1.0.3b12 和内置工作台 1.0。
 
 ## 1. 创建独立试用环境
 
@@ -11,12 +11,11 @@
 set -e
 export OCTOP_HOME="$HOME/.octop-workbench-pilot"
 mkdir -m 700 "$OCTOP_HOME"
-unset OCTOP_DATABASE_URL
+unset OCTOP_DATABASE_URL OCTOP_WORKBENCH_DATABASE_URL
 export OCTOP_DATABASE_DRIVER=sqlite
 export OCTOP_DATABASE_SQLITE_PATH="$OCTOP_HOME/octop.db"
 
 uv sync --locked
-uv pip install --no-deps ./extensions/project-workbench
 npm --prefix dashboard ci
 npm --prefix dashboard run build:fast
 uv run --no-sync octop init --admin-username pilot-admin
@@ -57,15 +56,15 @@ uv run --no-sync octop run --host 127.0.0.1 --port 18791
 mkdir -p -m 700 "$HOME/octop-workbench-backups"
 backup_dir="$(mktemp -d "$HOME/octop-workbench-backups/trial.XXXXXXXX")"
 snapshot="${backup_dir:?无法创建备份目录}/workbench.sqlite3"
-uv run --no-sync python -m octop_project_workbench.backup create \
+uv run --no-sync python -m octop.workbench.backup create \
   --home "$HOME/.octop-workbench-pilot" --output "$snapshot"
-uv run --no-sync python -m octop_project_workbench.backup check "$snapshot" --require-idle
+uv run --no-sync python -m octop.workbench.backup check "$snapshot" --require-idle
 ```
 
 备份命令可以在 Octop 运行时执行，包含已提交的 WAL 数据；校验失败不会发布备份，重复路径不会覆盖。校验输出包含排队或运行中的执行条数。恢复演练前请暂停派单、等队列清空，再拍一份通过 `--require-idle` 的快照；否则旧排队任务可能在启动后再次执行。
 
 - 工作台快照只包括项目、群聊、文件、任务和验收。**不包含 Octop 账号、配置、凭据或核心数据库**。项目权限关联 Octop 用户 ID，不能靠在新实例里注册同名用户恢复。需要同时保存配套的 Octop 账号库；试用可在源实例停机后复制合成账号库。生产 PostgreSQL 的账号库需用对应的备份方式，本流程未验证。
-- 在新的、还没有启动的恢复目录中，使用同一版本的 Octop 和扩展、恢复配套账号库，将已校验快照复制为 `project-workbench/projects.sqlite3`，目录权限 `0700`、文件 `0600`。不得复制到正在运行的实例，也不能把旧 `-wal` 或 `-shm` 与快照混用。
+- 在新的、还没有启动的恢复目录中，使用同一版本的本 Fork Octop、恢复配套账号库，将已校验快照复制为 `project-workbench/projects.sqlite3`，目录权限 `0700`、文件 `0600`。不得复制到正在运行的实例，也不能把旧 `-wal` 或 `-shm` 与快照混用。
 - 启动恢复实例时，将 `OCTOP_HOME` 和 `OCTOP_DATABASE_SQLITE_PATH` 都改指向恢复目录里的对应位置，使用独立端口和本地模型，不接入生产网关或定时任务。用原试用账号重验一条讨论、一个已验收成果的下载和 Goal 记录，再用外部账号复验不可见。快照之后新发的消息不应出现在恢复实例中。
 - 只在恢复演练通过后才考虑线上回退。回退要停服务、保留当前整份目录，再使用升级前与目标版本配套的备份；不要把旧插件直接指向新数据库。
 

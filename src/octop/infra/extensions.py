@@ -35,6 +35,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 EXTENSION_GROUP = "octop.extensions"
+WORKBENCH_NAME = "project_workbench"
 
 
 @dataclass(frozen=True)
@@ -56,18 +57,23 @@ class LoadedExtension:
 
 @cache
 def load_extensions() -> tuple[LoadedExtension, ...]:
-    """Load every ``octop.extensions`` entry point once per process, sorted by name.
+    """Load built-ins and third-party ``octop.extensions`` once per process.
 
-    A broken extension is logged and skipped so it cannot take the server down.
+    The old standalone Workbench entry point is superseded by the bundled copy.
+    A broken third-party extension is logged and skipped.
     """
-    loaded: list[LoadedExtension] = []
+    from octop.workbench.octop_project_workbench.extension import extension as workbench
+
+    loaded = [LoadedExtension(name=WORKBENCH_NAME, obj=workbench)]
     for ep in sorted(entry_points(group=EXTENSION_GROUP), key=lambda e: e.name):
+        if ep.name == WORKBENCH_NAME:
+            continue
         try:
             loaded.append(LoadedExtension(name=ep.name, obj=ep.load()))
         except Exception:
             logger.exception("octop extension %r failed to load; skipped", ep.name)
-    if loaded:
-        logger.info("octop extensions: %s", ", ".join(e.name for e in loaded))
+    loaded.sort(key=lambda ext: ext.name)
+    logger.info("octop extensions: %s", ", ".join(e.name for e in loaded))
     return tuple(loaded)
 
 

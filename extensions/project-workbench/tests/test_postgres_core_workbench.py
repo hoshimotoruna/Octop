@@ -12,9 +12,9 @@ from contextlib import closing
 
 import psycopg
 import pytest
-from octop_project_workbench.backup import check_snapshot, create_snapshot
-from octop_project_workbench.migrate_postgres import migrate
-from octop_project_workbench.postgres import DATABASE_ENV
+from octop.workbench.octop_project_workbench.backup import check_snapshot, create_snapshot
+from octop.workbench.octop_project_workbench.migrate_postgres import migrate
+from octop.workbench.octop_project_workbench.postgres import DATABASE_ENV
 from test_chief_conversation import chief_model_fixture
 from test_live_workbench import (
     API,

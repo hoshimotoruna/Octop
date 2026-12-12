@@ -113,7 +113,12 @@ dev = [
 octop = "octop.cli.main:cli"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/octop"]
+only-include = ["src/octop", "extensions/project-workbench/octop_project_workbench"]
+dev-mode-dirs = ["src"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = ""
+"extensions/project-workbench" = "octop/workbench"
 
 [tool.hatch.build]
 include = [
@@ -129,6 +134,9 @@ include = [
     "src/octop/infra/agents/subagents/library/**/*",
     "src/octop/infra/agents/subagents/divisions.json",
     "src/octop/infra/control/desktop/scripts/**/*",
+    "extensions/project-workbench/octop_project_workbench/*.py",
+    "extensions/project-workbench/octop_project_workbench/*.html",
+    "extensions/project-workbench/octop_project_workbench/*.js",
 ]
 artifacts = [
     "src/octop/dashboard/**/*",

@@ -101,6 +101,7 @@ WORKDIR /app
 # 仅改源码时可复用此层缓存（用 uv pip 安装，避免 uv.lock 冻结冲突）
 COPY pyproject.toml README.md LICENSE ./
 COPY src/ ./src/
+COPY extensions/project-workbench/octop_project_workbench/ ./extensions/project-workbench/octop_project_workbench/
 COPY --from=frontend-builder /build/src/octop/dashboard/ ./src/octop/dashboard/
 
 COPY deploy/docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

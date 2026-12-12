@@ -8,9 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
-from octop_project_workbench.assets import AssetError, AssetStore
-from octop_project_workbench.migrate_postgres import migrate, sqlite_manifest
-from octop_project_workbench.postgres import (
+from octop.workbench.octop_project_workbench.assets import AssetError, AssetStore
+from octop.workbench.octop_project_workbench.migrate_postgres import migrate, sqlite_manifest
+from octop.workbench.octop_project_workbench.postgres import (
     DATABASE_ENV,
     PG_SCHEMA,
     TABLES,
@@ -18,7 +18,11 @@ from octop_project_workbench.postgres import (
     WorkbenchDatabaseError,
     configured_store,
 )
-from octop_project_workbench.store import ProjectNotFound, ProjectStore, RequestConflict
+from octop.workbench.octop_project_workbench.store import (
+    ProjectNotFound,
+    ProjectStore,
+    RequestConflict,
+)
 
 
 def table_exists(dsn):
@@ -69,7 +73,7 @@ def test_offline_migration_atomic_and_replay_safe(tmp_path, postgres_cluster, mo
     artifact = AssetStore(sqlite).archive(project, "member", first["task_id"], retry)
     AssetStore(sqlite).review(project, "owner", artifact["id"], True, "verified")
 
-    argv = [sys.executable, "-m", "octop_project_workbench.migrate_postgres", "--sqlite", str(path)]
+    argv = [sys.executable, "-m", "octop.workbench.migrate_postgres", "--sqlite", str(path)]
     env = {**os.environ, DATABASE_ENV: dsn}
     not_offline = subprocess.run(argv + ["--apply"], env=env, capture_output=True, timeout=45)
     assert not_offline.returncode != 0 and not table_exists(dsn)
@@ -83,7 +87,7 @@ def test_offline_migration_atomic_and_replay_safe(tmp_path, postgres_cluster, mo
     assert not table_exists(dsn)
 
     # Simulate a failed table verification and show that neither DDL nor data survive.
-    import octop_project_workbench.migrate_postgres as migration
+    import octop.workbench.octop_project_workbench.migrate_postgres as migration
 
     original_manifest = migration._manifest
 

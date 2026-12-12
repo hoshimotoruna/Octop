@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
-from octop_project_workbench.store import (
+from octop.workbench.octop_project_workbench.store import (
     SCHEMA,
     ProjectNotFound,
     ProjectStore,

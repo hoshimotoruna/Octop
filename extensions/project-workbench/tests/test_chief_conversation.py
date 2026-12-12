@@ -14,9 +14,12 @@ from threading import Thread
 from urllib.parse import urlparse
 
 import pytest
-from octop_project_workbench import chief_conversation
-from octop_project_workbench.chief_conversation import ChiefConversation, ConversationInput
-from octop_project_workbench.store import ProjectStore
+from octop.workbench.octop_project_workbench import chief_conversation
+from octop.workbench.octop_project_workbench.chief_conversation import (
+    ChiefConversation,
+    ConversationInput,
+)
+from octop.workbench.octop_project_workbench.store import ProjectStore
 from test_live_workbench import (
     API,
     EXPERT,

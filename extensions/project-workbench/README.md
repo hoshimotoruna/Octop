@@ -1,6 +1,23 @@
 # Octop 项目工作台
 
-这是通过 `octop.extensions` 加载的独立 Python 扩展，无需改动 Octop 核心或控制台。登录 Octop 后打开同源的 `/workspace`。
+**工作台 1.0 随本 Fork 的 Octop 默认安装。** 登录后打开左侧「群聊」或「Chief 对话」；原 `/workspace` 与其历史链接继续可用。Python 扩展源仍在本目录，Octop 内部复用同一套扩展生命周期。
+
+## 1.0 安装与升级
+
+新装从仓库根目录运行 `uv sync --locked`、构建控制台，再按[小组试用手册](PILOT.md)初始化和启动。不必再安装 `./extensions/project-workbench`。
+
+从 0.9.x 升级，先备份账号库、工作台库和原配置，再停止旧服务。更新 Fork 代码，沿用现有 Python 环境与 `OCTOP_HOME`：
+
+```sh
+git pull --ff-only
+uv sync --locked
+npm --prefix dashboard ci
+npm --prefix dashboard run build:fast
+```
+
+然后用原启动命令重启，**不要再次执行 `octop init`**。此前装过 `octop-project-workbench` 不会启动第二份；本 Fork 只加载内置版本。已有 SQLite 或 PostgreSQL 配置、项目成员、文件版本、任务和 Goal 不需要迁数据。SQLite 仍默认，已配置 PostgreSQL 则保留原工作台专用连接。升级前后的数据库应与原 Octop 账号库配对。
+
+如果用构建好的本 Fork wheel，先构建控制台再执行 `uv build --wheel`，将 wheel 安装到原虚拟环境。同版本 wheel 升级需显式重装所构建的文件，不要从 PyPI 拉同名上游版本替换。这里的 1.0 是工作台版本，Octop 自身的包版本没有改。
 
 ## 0.9.2 原生专家会话、分工与分阶段目标
 
@@ -16,25 +33,13 @@ SQLite 保持默认，原路径和旧链接不变。工作台可独立选用 Pos
 
 项目成员可上传、添加文件版本和下载，旧版本不覆盖。群聊中选择已启用专家后，可显式选最多三个文本版本或已验收成果，并选择 Markdown 或 CSV。资料绑定该次派单，重试不会自动换成新版本。管理员验收或退回时可留备注；没有通过自动检查的成果不能验收通过。旧版和已有链接仍可用 `/workspace`。
 
-升级可保留现有 `OCTOP_HOME` 和工作台 SQLite。使用源码安装时，拉取 Fork 后重装扩展、重新构建控制台，再重启。默认仍使用原工作台 SQLite 文件；除非主动配置和迁移，无需调整数据库。
-
 ## 0.8 原生菜单
 
-用本 Fork 源码构建控制台、安装 0.8 扩展并重启后，Octop 左侧「对话」与「专家」之间新增 **群聊** 和 **Chief 对话**。群聊旁的 `+` 可新建，首版每个项目一个群，群里可开多个讨论。新旧界面共享项目、成员、讨论及原任务记录。基础安装后若只用了现成的 Octop 二进制而未重建 Fork 控制台，仍可使用原页面，但不会出现新菜单。
+自 0.8 起，本 Fork 的 Octop 左侧「对话」与「专家」之间新增 **群聊** 和 **Chief 对话**。群聊旁的 `+` 可新建，首版每个项目一个群，群里可开多个讨论。新旧界面共享项目、成员、讨论及原任务记录。原生入口需要本 Fork 构建的控制台。
 
 项目管理员在 Chief 对话选择项目，可进行多轮讨论并显式选择资料版本。聊天不派单；点击生成分工草稿后还可修改，只有明确确认指定版本才创建项目任务。对话是管理员可见的项目记录，不同步到群聊。Chief 不自动读取群聊、文件或私人会话，不启用工具；显式发往模型的内容适用部署方的数据规则。
 
-## 安装与升级
-
-在运行 Octop 的同一个 Python 环境中，从仓库根目录执行：
-
-```sh
-python -m pip install --upgrade ./extensions/project-workbench
-```
-
-扩展依赖当前 Fork 的 Octop `1.0.3b12`。从源码运行时先安装仓库根包，然后安装扩展并重启 Octop。扩展在服务启动时做增量迁移。0.1.0 的项目及创建者、0.2.0 的任务与结果都保留；已排队任务继续，迁移时正在执行的旧任务标为中断。升级后不要用旧版扩展打开同一份正在运行的工作台数据库；回退请还原升级前备份。
-
-工作台默认使用 `$OCTOP_HOME/project-workbench/projects.sqlite3`（默认根目录 `~/.octop`），与 Octop 主库的选型无关。建议只在有持久可写卷的单实例中部署。升级前使用 SQLite 在线备份，或停机后备份该目录；不要在服务运行时只复制主文件而漏掉 WAL。
+默认 SQLite 文件仍为 `$OCTOP_HOME/project-workbench/projects.sqlite3`（默认根目录 `~/.octop`），与 Octop 账号库的选型无关。只在有持久可写卷的单实例中部署。升级前使用 SQLite 在线备份，或停机后备份数据库；不要在服务运行时只复制主文件而漏掉 WAL。
 
 ## 小组试用
 
@@ -67,7 +72,7 @@ python -m pip install --upgrade ./extensions/project-workbench
 
 在项目「专家会话」中查看同一位专家在指定讨论串里的任务，或者从任务详情进入。点击「在原讨论继续派单」只会填充待编辑的回复，不会自动发送。会话按项目、讨论串和专家分开保存，同一个专家去另一个项目或另一讨论串不会沿用原会话。升级会为原有任务建立会话，不会改动历史结果。
 
-管理员验收后的成果可从成果区点「用于新派单」，也可在派单资料选择器中明确选入。接力任务保留来源任务、执行和讨论串；待验收／退回的成果不可被派单引用，其他项目的成果即使知道版本 ID 也不可用。程序不会自行选择成果、创建专家或派单。
+管理员验收后的成果可从成果区点「用于后续派单」，也可在派单资料选择器中明确选入。接力任务保留来源任务、执行和讨论串；待验收／退回的成果不可被派单引用，其他项目的成果即使知道版本 ID 也不可用。程序不会自行选择成果、创建专家或派单。
 
 每个 Octop 工作台实例最多同时处理两个在不同会话中的任务；同一会话按入队顺序执行，不会同时运行两个任务。一个任务失败不会取消其他任务。此版本不启用系统命令执行、MCP、共享工作目录或私人专家记忆。
 
@@ -95,7 +100,6 @@ python -m pip install --upgrade ./extensions/project-workbench
 
 ```sh
 uv sync --locked
-uv pip install --no-deps ./extensions/project-workbench
 uv run --no-sync pytest -q extensions/project-workbench/tests
 ```
 
@@ -136,3 +140,9 @@ uv run --no-sync pytest -q extensions/project-workbench/tests -k postgres
 ```
 
 测试自行初始化仅监听本机临时端口的数据库，不连接配置中的数据库。设置浏览器变量后可在 SQLite 与 PostgreSQL 上跑原生高级流程。覆盖工作台真实迁移、试迁回滚、目标非空与旧库变更阻断、并发幂等、旧链接和权限，以及两套库同用 PostgreSQL 的冷备恢复。加上上文浏览器、真实模型变量后，还可核对迁移后的原生页面与真实模型续派。
+
+### 独立安装包与旧版升级复验
+
+从有控制台产物的本 Fork 源码执行 `uv build --wheel`。用新的虚拟环境安装这个 wheel，确认没有安装 `octop-project-workbench`，再用独立试用目录启动。备份和迁移命令由本 Fork 直接提供：`python -m octop.workbench.backup` 和 `python -m octop.workbench.migrate_postgres`。
+
+自动验收脚本为 `tests/test_workbench_distribution.py`。新装检查在安装了本 wheel 的干净环境里运行，`WORKBENCH_FORK_WHEEL` 指向已安装的 wheel 文件。升级检查用两个测试环境：`WORKBENCH_LEGACY_PYTHON` 安装 0.9.2 对应的 Octop 和独立扩展；`WORKBENCH_UPGRADED_PYTHON` 用新 wheel 覆盖 Octop，但保留旧独立扩展。配合上文的本机 PostgreSQL 和 Chromium 变量，脚本会用合成账号和临时数据库验收原讨论、两份资料版本、Chief 对话、已验收 Goal、升级后续派与再次重启。

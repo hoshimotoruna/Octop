@@ -13,7 +13,7 @@ from contextlib import closing
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from octop_project_workbench.postgres import DATABASE_ENV
+from octop.workbench.octop_project_workbench.postgres import DATABASE_ENV
 from playwright.sync_api import expect, sync_playwright
 from test_goals import latest_stage
 from test_live_workbench import (

@@ -13,8 +13,8 @@ from contextlib import closing
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from octop_project_workbench.migrate_postgres import migrate
-from octop_project_workbench.postgres import DATABASE_ENV
+from octop.workbench.octop_project_workbench.migrate_postgres import migrate
+from octop.workbench.octop_project_workbench.postgres import DATABASE_ENV
 from playwright.sync_api import expect, sync_playwright
 from test_chief_conversation import chief_model_fixture
 from test_live_workbench import (

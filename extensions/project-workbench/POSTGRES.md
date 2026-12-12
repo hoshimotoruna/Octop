@@ -1,6 +1,6 @@
 # Octop 工作台：从 SQLite 切到 PostgreSQL
 
-工作台 0.9.1 支持显式选择 PostgreSQL。SQLite 仍是默认；不会改 Octop 账号库、不双写、不删除原库。此流程验证于 PostgreSQL 17，建议先做单实例停机演练，不作为多实例或生产容量的验收。
+工作台自 0.9.1 起支持显式选择 PostgreSQL。SQLite 仍是默认；1.0 升级不会自动迁库，也不会改 Octop 账号库、不双写、不删除原库。此流程验证于 PostgreSQL 17，建议先做单实例停机演练，不作为多实例或生产容量的验收。
 
 ## 先准备
 
@@ -15,13 +15,13 @@
 
 ```sh
 WB_HOME="${OCTOP_HOME:-$HOME/.octop}"
-python -m octop_project_workbench.backup create --home "$WB_HOME" --output "$HOME/workbench-pre-pg.sqlite3"
-python -m octop_project_workbench.backup check "$HOME/workbench-pre-pg.sqlite3" --require-idle
+python -m octop.workbench.backup create --home "$WB_HOME" --output "$HOME/workbench-pre-pg.sqlite3"
+python -m octop.workbench.backup check "$HOME/workbench-pre-pg.sqlite3" --require-idle
 
 # 通过部署环境注入 OCTOP_WORKBENCH_DATABASE_URL，再执行：
-python -m octop_project_workbench.migrate_postgres \
+python -m octop.workbench.migrate_postgres \
   --sqlite "$WB_HOME/project-workbench/projects.sqlite3" --offline --dry-run
-python -m octop_project_workbench.migrate_postgres \
+python -m octop.workbench.migrate_postgres \
   --sqlite "$WB_HOME/project-workbench/projects.sqlite3" --offline --apply
 ```
 

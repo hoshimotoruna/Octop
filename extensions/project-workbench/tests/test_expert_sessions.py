@@ -9,8 +9,8 @@ import sys
 from contextlib import closing
 
 import pytest
-from octop_project_workbench.assets import AssetError, AssetStore
-from octop_project_workbench.store import SCHEMA, ProjectNotFound, ProjectStore
+from octop.workbench.octop_project_workbench.assets import AssetError, AssetStore
+from octop.workbench.octop_project_workbench.store import SCHEMA, ProjectNotFound, ProjectStore
 from test_live_workbench import (
     API,
     EXPERT,
